@@ -1,5 +1,5 @@
 // Raise VERSION whenever any app file changes, so installed copies pick up the update.
-const VERSION = 'v7';
+const VERSION = 'v8';
 const CACHE = `second-brain-${VERSION}`;
 const SHELL = ['./', 'css/app.css', 'css/planner.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js', 'js/brain.js', 'js/scan.js', 'js/scan-page.js', 'js/when.js', 'js/templates.js', 'js/planner.js',
   ...['board', 'days', 'grid', 'history', 'holidays', 'ink', 'plans'].map((n) => `js/planner/${n}.js`),
