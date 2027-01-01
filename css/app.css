@@ -285,3 +285,16 @@ button.wiki { border: 0; padding: 0; background: none; color: var(--link); text-
 .period { align-items: center; margin: 0; } .period h2 { font-size: 22px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 8px 0 16px; } .stats div { display: grid; padding: 12px 14px; border-radius: var(--r); background: var(--card); } .stats strong { font-size: 28px; line-height: 1.2; letter-spacing: -.02em; font-variant-numeric: tabular-nums; } .stats span { font-size: 14px; color: var(--soft); }
 .textbtn { border: 0; background: none; padding: 4px 0; color: var(--link); text-decoration: underline; font-size: 15px; } progress.green::-webkit-progress-value { background: var(--areas); } progress.green::-moz-progress-bar { background: var(--areas); }
+
+/* scanner */
+.scan { display: grid; gap: 14px; justify-items: start; } .scan > :is(.crop, .pages, .field, .foot, .wide) { width: 100%; } .scan .chips { margin: 0; } .scan .hint { margin: 0; }
+.scan .btn:disabled, .scan .iconbtn:disabled { opacity: .4; cursor: default; }
+.pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; } .pages li { display: grid; gap: 4px; justify-items: center; align-content: start; min-width: 0; }
+.thumb { display: grid; place-items: center; width: 100%; height: 190px; padding: 8px; border: 0; border-radius: 10px; background: var(--press); } .thumb img { max-width: 100%; max-height: 174px; box-shadow: 0 1px 5px rgb(10 15 28 / .35); }
+.pages .tools { display: flex; justify-content: center; } .pages .tools .iconbtn { width: 38px; }
+.crop { display: grid; place-items: center; padding: 14px; border-radius: 12px; background: #0b101b; overflow: hidden; }
+.cropbox { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; } .cropbox > canvas:first-child { display: block; max-width: 100%; max-height: 56dvh; }
+.cropbox svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; } .cropbox polygon { fill: rgb(255 224 71 / .14); stroke: #ffe047; stroke-width: 2.5px; vector-effect: non-scaling-stroke; } .cropbox .bad polygon { stroke: #ff6b57; fill: rgb(255 107 87 / .2); }
+.corner { position: absolute; width: 48px; height: 48px; margin: -24px 0 0 -24px; padding: 0; border: 0; border-radius: 50%; background: none; touch-action: none; cursor: grab; } .corner::after { content: ''; position: absolute; inset: 13px; border: 3px solid #ffe047; border-radius: 50%; background: rgb(11 16 27 / .35); }
+.cropbox .loupe { position: absolute; top: 4px; left: 4px; width: 110px; height: 110px; border: 3px solid #fff; border-radius: 50%; pointer-events: none; z-index: 2; } .cropbox .loupe.right { left: auto; right: 4px; }
+.scan .foot { gap: 10px; } .scan .foot > .btn { flex: none; }

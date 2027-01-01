@@ -3,6 +3,7 @@ import * as drive from './drive.js';
 import { h, icon, markdown, toast, sheet } from './dom.js';
 import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents, goalsOf, openGoals, tickLine } from './planner.js';
 import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename, suggest, savePhotos, photo, period } from './brain.js';
+import { openScanner } from './scan.js';
 import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill, plainText, refs } from './logic.js';
 
 const TYPES = {
@@ -126,9 +127,23 @@ function capture({ text = '', mode = 'idea' } = {}) {
       toast(mode === 'task' ? `${count(parts.length, 'task')} added` : `Saved to Inbox`);
     };
     area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save(); });
+    const scanBtn = btn('Scan a document', () => { if (!area.value.trim()) close(); scan(); }, 'small', 'camera');
     return h('div', { class: 'stack' }, area,
       h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'Save as'), radio('idea', 'Idea'), radio('task', 'Task')),
-      days, splitRow, btn('Save', save, 'primary wide'));
+      days, splitRow, btn('Save', save, 'primary wide'), scanBtn);
+  });
+}
+// A scan joins the note or project it was started from; otherwise it gets its own note in the Inbox.
+function scan(ownerId = null) {
+  openScanner(async (pdf, name) => {
+    const id = crypto.randomUUID();
+    await store.putBlob(id, pdf);
+    const owner = store.get(ownerId)?.id || store.add('note', { title: name, body: '', parentId: null }).id;
+    store.add('file', { id, ownerId: owner, name: `${name}.pdf`, mime: 'application/pdf', size: pdf.size, pending: true });
+    const live = ['ok', 'busy', 'error'].includes(drive.status().code);
+    toast(live ? 'PDF saved. Uploading to Drive.' : drive.connected() ? 'PDF saved here. It goes to Drive at the next sync.' : 'PDF saved on this device. Connect Drive in Settings to upload it.',
+      owner !== ownerId ? { label: 'Open', run: () => go(`#/note/${owner}`) } : null);
+    if (drive.connected()) drive.syncSoon(300);
   });
 }
 function addIdea(text, parentId = null) {
@@ -263,7 +278,7 @@ function attachBar(ownerId, shown = []) { // photos already visible in the note 
   } });
   return section('Links and files', [
     list.length > 0 && h('ul', { class: 'list' }, list.map(attachRow)),
-    h('div', { class: 'chips' }, btn('Add Drive or web link', () => addLink(ownerId), 'small', 'link'), btn('Add file', () => file.click(), 'small', 'clip'), file),
+    h('div', { class: 'chips' }, btn('Scan to PDF', () => scan(ownerId), 'small', 'camera'), btn('Add Drive or web link', () => addLink(ownerId), 'small', 'link'), btn('Add file', () => file.click(), 'small', 'clip'), file),
   ]);
 }
 function attachRow(a) {

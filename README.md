@@ -60,6 +60,12 @@ Install first, then connect Drive inside the installed app. On iPhone, the insta
 
 The code for this is in `js/brain.js`.
 
+## Scanning
+
+Quick capture > **Scan a document**, or **Scan to PDF** under any note or project. Take or choose photos of the pages; the app finds the edges, straightens each page, removes shadows and saves one PDF. It works offline, and the PDF goes to the Attachments folder in Drive at the next sync. The text in a scan is a picture, so the app's own search doesn't read it.
+
+The screen is `js/scan.js`; page finding, straightening and PDF writing are in `js/scan-page.js`.
+
 ## Year planner
 
 Calendar opens to a wall planner based on the one in Beaverks. Pinch or scroll to zoom and move; tap a month's name to zoom to it.
