@@ -1,6 +1,7 @@
 // The year planner: one wall-sized board per year, modelled on the one in Beaverks.
 // Saved as ordinary records, so it works offline and syncs: 'event', 'line' (goals and month notes), 'ink' (drawings and sticky notes).
 import * as store from './store.js';
+import { tickEdits, readTask } from './when.js';
 import { h, icon, toast, sheet } from './dom.js';
 import { Board } from './planner/board.js';
 import { B, cellAt, FIRST, GRID, HEIGHT, LAST, monthCells, MONTHS, NOTES, openingYear, rowTop, WEEK, WIDTH } from './planner/grid.js';
@@ -144,7 +145,7 @@ const lineList = (flushes, label, rows) => h('ol', { class: 'ylist' }, rows.map(
 const line = (id) => store.get(id);
 const saveLine = (id, text) => (text ? put('line', { ...(line(id) || { id }), text }) : drop('line', id));
 export const tickLine = (id, done) => { const l = line(id); if (l) put('line', { ...l, done }); };
-const tickTask = (id, done) => { const t = store.get(id); if (t) put('task', { ...t, done, doneAt: done ? Date.now() : null }); };
+const tickTask = (id, done) => { const t = store.get(id); if (t) commit(tickEdits(t, done, today(), store.get)); };
 const todosFor = (year) => yearTodos(store.all('task').map((t) => ({ ...t, made: t.createdAt })), year);
 
 export const goalsOf = (year) => Array.from({ length: LINES }, (_, i) => line(goalId(year, i))).filter(Boolean);
@@ -317,7 +318,7 @@ export function mountPlanner(root, app) {
         ].filter(Boolean));
       };
       redrawDay();
-      return h('div', { class: 'stack' }, body, app.addForm(`plday${day}`, 'Add a task on this day', (title) => put('task', { id: crypto.randomUUID(), title, due: day, parentId: null, done: false })),
+      return h('div', { class: 'stack' }, body, app.addForm(`plday${day}`, 'Add a task on this day', (text) => { const t = readTask(text, today()); put('task', { id: crypto.randomUUID(), title: t.title, due: t.due || day, parentId: null, done: false, ...(t.repeat && { repeat: t.repeat }), ...(t.top && { top: today() }) }); }),
         h('button', { type: 'button', class: 'btn primary wide', onclick: () => { close(); newEvent(day); } }, icon('plus'), 'Add an event'));
     }, { onclose: () => { redrawDay = null; } });
   }

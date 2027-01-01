@@ -51,6 +51,15 @@ Google sign-in lasts about an hour. After that the status reads "Tap to sync". Y
 
 Install first, then connect Drive inside the installed app. On iPhone, the installed app and Safari keep separate data.
 
+## Everyday speed
+
+- **Dates in words:** "pay rent friday", "call Ana in 2 days", "gym every mon and wed", "send report on 15 march". They count at the start or end of a task, and the app shows what it understood before you add it. End with ` !` to put a task in the top three.
+- **Repeating tasks:** tap a task > Repeats. Ticking it makes the next one. Missed turns don't pile up.
+- **Steps:** a checklist inside a task. **Top three:** the star; they lead the Today page until done.
+- **Templates:** an empty note offers Meeting, Book, Project kickoff, Decision and any you save yourself. **Journal**, on Today, is one note a day.
+
+Reading dates and working out repeats is in `js/when.js`; the built-in templates are in `js/templates.js`.
+
 ## Connected notes
 
 - **Links:** type `[[` in a note and pick a note, project, area or resource. The other end lists it under "Linked from". A name that doesn't exist yet becomes a new note when you tap it. Renaming something keeps its links working.

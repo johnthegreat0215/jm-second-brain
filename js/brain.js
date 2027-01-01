@@ -7,7 +7,7 @@ import { addDays, dayKey, linkKey, parseDay, refs } from './logic.js';
 /* ---------- links and tags ---------- */
 const parsed = new WeakMap(); // records are replaced on every change, so each text is read once
 const refsOf = (r) => {
-  if (!parsed.has(r)) parsed.set(r, refs(`${r.title || ''}\n${r.summary || ''}\n${r.body || ''}${r.notes || ''}`));
+  if (!parsed.has(r)) parsed.set(r, refs(`${r.title || ''}\n${r.summary || ''}\n${r.body || ''}${r.notes || ''}\n${Array.isArray(r.steps) ? r.steps.map((s) => s.text).join('\n') : ''}`));
   return parsed.get(r);
 };
 let index = null;
@@ -180,7 +180,7 @@ export function period(from, to) {
   const sum = (k) => habits.reduce((n, x) => n + x[k], 0);
   return {
     tasks: store.all('task').filter((t) => t.done && inside(t.doneAt)).sort((a, b) => a.doneAt - b.doneAt),
-    notes: store.all('note').filter((n) => !n.review && inside(n.createdAt)),
+    notes: store.all('note').filter((n) => !n.review && !n.journal && inside(n.createdAt)),
     projects: store.all('container').filter((c) => c.type === 'projects' && c.archived && inside(c.archivedAt)),
     habits, rate: sum('due') ? Math.round((sum('done') / sum('due')) * 100) : null,
   };

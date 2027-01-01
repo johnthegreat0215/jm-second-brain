@@ -4,6 +4,8 @@ import { h, icon, markdown, toast, sheet } from './dom.js';
 import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents, goalsOf, openGoals, tickLine } from './planner.js';
 import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename, suggest, savePhotos, photo, period } from './brain.js';
 import { openScanner } from './scan.js';
+import { UNITS, cleanRepeat, firstDue, readTask, repeatLabel, tickEdits } from './when.js';
+import { JOURNAL, TEMPLATES, fill } from './templates.js';
 import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill, plainText, refs } from './logic.js';
 
 const TYPES = {
@@ -25,11 +27,12 @@ const byNew = (a, b) => b.updatedAt - a.updatedAt;
 const byTitle = (a, b) => a.title.localeCompare(b.title);
 const containers = (type) => store.all('container').filter((c) => !c.archived && (!type || c.type === type)).sort(byTitle);
 const home = (r) => (r.parentId && store.get(r.parentId)) || null; // a deleted home sends things back to the inbox
-const inbox = () => store.all('note').filter((n) => !n.archived && !n.review && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
+const inbox = () => store.all('note').filter((n) => !n.archived && !n.review && !n.journal && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
 const notesIn = (id) => store.all('note').filter((n) => n.parentId === id && !n.archived).sort((a, b) => !!b.pinned - !!a.pinned || byNew(a, b));
 const activeTasks = () => store.all('task').filter((t) => !home(t)?.archived);
 const openTasks = () => activeTasks().filter((t) => !t.done).sort((a, b) => (a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : a.createdAt - b.createdAt);
-const tasksIn = (id) => store.all('task').filter((t) => t.parentId === id).sort((a, b) => !!a.done - !!b.done || (a.due || '9').localeCompare(b.due || '9') || a.createdAt - b.createdAt);
+const oldTurn = (t) => t.done && t.repeat && dayKey(new Date(t.doneAt || 0)) !== today(); // finished turns of a repeat stay out of project lists
+const tasksIn = (id) => store.all('task').filter((t) => t.parentId === id && !oldTurn(t)).sort((a, b) => !!a.done - !!b.done || (a.due || '9').localeCompare(b.due || '9') || a.createdAt - b.createdAt);
 const attachments = (id) => [...store.all('link'), ...store.all('file')].filter((a) => a.ownerId === id).sort((a, b) => a.createdAt - b.createdAt);
 const doneDates = (habitId) => new Set(store.all('check').filter((c) => c.habitId === habitId && c.on).map((c) => c.date));
 const noteName = (n) => n.title || plainText(n.body).slice(0, 80) || 'Untitled note';
@@ -68,27 +71,73 @@ function resolveHome(value, done) {
   else done(value || null);
 }
 
-function addForm(key, placeholder, onadd) {
+// What was understood from the words, with a way to say "no, keep my words".
+function whenHint(input, read = true) {
+  let plain = false;
+  const box = h('div', { class: 'when', role: 'status', hidden: true });
+  const look = () => {
+    if (!input.value.trim()) plain = false;
+    const t = read && !plain ? readTask(input.value, today()) : null, on = !!t && (t.due || t.repeat || t.top);
+    box.hidden = !on;
+    box.replaceChildren(...(on ? [h('span', null, [t.due && dueLabel(t.due), t.repeat && repeatLabel(t.repeat), t.top && 'Top 3'].filter(Boolean).join(', ')),
+      h('button', { type: 'button', class: 'textbtn', onclick: () => { plain = true; look(); input.focus(); } }, 'Keep as text')] : []));
+  };
+  input.addEventListener('input', look);
+  return { box, look, read: () => (plain ? { title: input.value.trim(), plain: true } : {}), reset: () => { plain = false; look(); } };
+}
+// Adds one task from typed words. `base` holds what the words don't say, such as the project.
+function addTyped(text, base = {}, plain = false) {
+  const t = plain ? { title: text } : readTask(text, today());
+  const top = t.top && canStar() ? today() : null;
+  return store.add('task', { parentId: null, done: false, notes: '', ...base, title: t.title, due: t.due || base.due || null, ...(t.repeat && { repeat: t.repeat }), ...(top && { top }) });
+}
+const addTask = (key, placeholder, base) => addForm(key, placeholder, (v, plain) => addTyped(v, base(), plain), true);
+
+function addForm(key, placeholder, onadd, read = false) {
   const input = h('input', { type: 'text', placeholder, 'aria-label': placeholder, maxlength: 500, autocomplete: 'off', enterkeyhint: 'done', data: { key, draft: '1' } });
+  const hint = whenHint(input, read);
   return h('form', { class: 'add', onsubmit: (e) => {
     e.preventDefault();
     const v = input.value.trim();
     if (!v) return;
+    const { plain } = hint.read();
     input.value = '';
-    onadd(v);
-  } }, input, h('button', { class: 'iconbtn', 'aria-label': 'Add' }, icon('plus')));
+    hint.reset();
+    onadd(v, plain);
+  } }, h('div', { class: 'addline' }, input, h('button', { class: 'iconbtn', 'aria-label': 'Add' }, icon('plus'))), hint.box);
 }
+
+/* ---------- ticking, steps and the top three ---------- */
+function tick(t, done) {
+  const edits = tickEdits(store.get(t.id) || t, done, today(), store.get), next = done && edits[1]?.now;
+  store.writeAll(edits);
+  if (next) toast(`Done. Next one: ${dueLabel(next.due)}`);
+}
+// Starred tasks stay in the top three until they are done.
+const starred = () => openTasks().filter((t) => t.top);
+function canStar() {
+  if (starred().length < 3) return true;
+  toast('You already have three. Finish or unstar one first.');
+  return false;
+}
+const openSteps = new Set();
+const stepsOf = (t) => (Array.isArray(t.steps) ? t.steps : []);
+const tickStep = (t, id, done) => store.patch(t.id, { steps: stepsOf(store.get(t.id)).map((s) => (s.id === id ? { ...s, done } : s)) });
 
 function taskRow(t, { showHome = true } = {}) {
   const c = home(t);
-  const late = !t.done && t.due && t.due < today();
-  return h('li', { class: `row task${t.done ? ' done' : ''}` },
-    h('input', { type: 'checkbox', checked: !!t.done, 'aria-label': `Done: ${t.title}`, data: { key: `t${t.id}` }, onchange: (e) => store.patch(t.id, { done: e.target.checked, doneAt: e.target.checked ? Date.now() : null }) }),
+  const late = !t.done && t.due && t.due < today(), steps = stepsOf(t), open = openSteps.has(t.id) && !t.done, repeats = !t.done && repeatLabel(t.repeat);
+  return h('li', { class: `row task${t.done ? ' done' : ''}${open ? ' open' : ''}` },
+    h('input', { type: 'checkbox', checked: !!t.done, 'aria-label': `Done: ${t.title}`, data: { key: `t${t.id}` }, onchange: (e) => tick(t, e.target.checked) }),
     h('button', { type: 'button', class: 'rowmain', onclick: () => editTask(t) },
       h('span', { class: 'rowtitle' }, t.title),
-      (t.due || (showHome && c)) && h('span', { class: 'meta' },
+      (t.due || repeats || (showHome && c)) && h('span', { class: 'meta' },
         t.due && h('span', { class: late ? 'late' : '' }, dueLabel(t.due)),
-        showHome && c && h('span', null, swatch(c.type), c.title))));
+        repeats && h('span', { class: 'rep' }, icon('repeat'), repeats),
+        showHome && c && h('span', null, swatch(c.type), c.title))),
+    steps.length > 0 && !t.done && h('button', { type: 'button', class: 'stepcount', 'aria-expanded': String(open), 'aria-label': `Steps of ${t.title}: ${steps.filter((s) => s.done).length} of ${steps.length} done`, data: { key: `s${t.id}` }, onclick: () => { if (open) openSteps.delete(t.id); else openSteps.add(t.id); render(); } }, icon('steps'), `${steps.filter((s) => s.done).length}/${steps.length}`),
+    !t.done && h('button', { type: 'button', class: `iconbtn star${t.top ? ' on' : ''}`, 'aria-pressed': String(!!t.top), 'aria-label': `Top three: ${t.title}`, title: t.top ? 'Take out of the top three' : 'Put in the top three', data: { key: `p${t.id}` }, onclick: () => { if (t.top || canStar()) store.patch(t.id, { top: t.top ? null : today() }); } }, icon('star')),
+    open && h('ul', { class: 'steplist' }, steps.map((s) => h('li', null, h('label', { class: s.done ? 'struck' : '' }, h('input', { type: 'checkbox', checked: !!s.done, data: { key: `s${t.id}${s.id}` }, onchange: (e) => tickStep(t, s.id, e.target.checked) }), h('span', null, s.text))))));
 }
 const taskList = (list, opts) => h('ul', { class: 'list' }, list.map((t) => taskRow(t, opts)));
 
@@ -112,23 +161,29 @@ function capture({ text = '', mode = 'idea' } = {}) {
     const day = (v, label) => h('label', null, h('input', { type: 'radio', name: 'due', checked: due === v, onchange: () => { due = v; } }), h('span', null, label));
     const days = h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'When'), day(null, 'No date'), day(today(), 'Today'), day(addDays(today(), 1), 'Tomorrow'));
     const sync = () => {
+      const words = area.value.trim(), t = words.includes('\n') ? null : readTask(words, today());
+      asTask.hidden = mode === 'task' || !(t?.due || t?.repeat);
+      if (!asTask.hidden) asTask.lastChild.textContent = `Make it a task for ${dueLabel(t.due)}`;
+      hint.box.classList.toggle('off', mode !== 'task' || words.includes('\n'));
       const n = splitLines(area.value).length;
       splitRow.hidden = n < 2;
       splitRow.lastChild.textContent = `Save as ${n} separate ${mode === 'task' ? 'tasks' : 'ideas'}`;
       days.hidden = mode !== 'task';
     };
-    sync();
+    const hint = whenHint(area), asTask = btn('', () => { mode = 'task'; area.closest('dialog').querySelector('[name=mode][value=task]').checked = true; sync(); }, 'small', 'tasks');
     const save = () => {
       const raw = area.value.trim();
       if (!raw) { area.focus(); return; }
       const parts = split.checked && !splitRow.hidden ? splitLines(raw) : [raw];
-      parts.forEach((p) => (mode === 'task' ? addTaskText(p, due) : addIdea(p)));
+      parts.forEach((p) => (mode === 'task' ? addTaskText(p, due, null, hint.read().plain) : addIdea(p)));
       close();
       toast(mode === 'task' ? `${count(parts.length, 'task')} added` : `Saved to Inbox`);
     };
+    asTask.append('');
+    sync();
     area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save(); });
     const scanBtn = btn('Scan a document', () => { if (!area.value.trim()) close(); scan(); }, 'small', 'camera');
-    return h('div', { class: 'stack' }, area,
+    return h('div', { class: 'stack' }, area, hint.box, asTask,
       h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'Save as'), radio('idea', 'Idea'), radio('task', 'Task')),
       days, splitRow, btn('Save', save, 'primary wide'), scanBtn);
   });
@@ -155,9 +210,9 @@ function addIdea(text, parentId = null) {
   }
   return store.add('note', { ...splitIdea(text), parentId });
 }
-function addTaskText(text, due = null, parentId = null) {
+function addTaskText(text, due = null, parentId = null, plain = false) {
   const { title, body } = splitIdea(text);
-  return store.add('task', { title, notes: body, due, parentId, done: false });
+  return addTyped(title, { notes: body, due, parentId }, plain);
 }
 
 function editTask(t) {
@@ -171,18 +226,43 @@ function editTask(t) {
       if (v.startsWith('new:')) { const c = store.get(id); pick.append(h('option', { value: id }, c.title)); pick.value = id; }
     }) });
     const setDue = (v) => () => { due.value = v; };
+    const was = cleanRepeat(t.repeat), days = new Set(was?.days || []);
+    const every = h('input', { type: 'number', min: 1, max: 99, value: was?.every || 1, inputmode: 'numeric', 'aria-label': 'How often' }), unitName = h('span');
+    const unit = h('select', { onchange: () => showRepeat() }, [['', 'Never'], ['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']].map(([v, l]) => h('option', { value: v, selected: v === (was?.unit || '') }, l)));
+    const often = h('div', { class: 'often' }, 'Every', every, unitName);
+    const onDays = h('fieldset', { class: 'seg days' }, h('legend', null, 'On these days'), [1, 2, 3, 4, 5, 6, 0].map((d) => h('label', null, h('input', { type: 'checkbox', checked: days.has(d), 'aria-label': WEEKDAYS[d], onchange: (e) => { if (e.target.checked) days.add(d); else days.delete(d); } }), h('span', null, WEEK[d]))));
+    const showRepeat = () => { often.hidden = !unit.value; onDays.hidden = unit.value !== 'week'; unitName.textContent = unit.value && `${unit.value}${Number(every.value) === 1 ? '' : 's'}`; };
+    every.addEventListener('input', showRepeat);
+    showRepeat();
+    const repeatNow = () => {
+      if (!UNITS.includes(unit.value)) return null;
+      const from = due.value || today(), sameDay = was?.day && due.value === t.due; // the 31st stays the 31st after a short month
+      return cleanRepeat({ every: every.value, unit: unit.value, days: [...days], day: sameDay ? was.day : Number(from.slice(8)) });
+    };
+    const steps = h('ul', { class: 'stepedit' });
+    const stepRow = (s) => {
+      const text = h('input', { type: 'text', value: s.text, maxlength: 300, 'aria-label': 'Step', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); if (e.target.value.trim()) { const next = stepRow({ id: crypto.randomUUID(), text: '' }); e.target.closest('li').after(next); next.querySelector('[type=text]').focus(); } } } });
+      const li = h('li', { data: { id: s.id } }, h('input', { type: 'checkbox', checked: !!s.done, 'aria-label': 'Step done' }), text, iconBtn('Remove step', 'close', () => li.remove()));
+      return li;
+    };
+    steps.append(...stepsOf(t).map(stepRow));
+    const readSteps = () => [...steps.children].map((li) => ({ id: li.dataset.id, text: li.querySelector('[type=text]').value.trim(), done: li.querySelector('[type=checkbox]').checked })).filter((s) => s.text);
     return h('form', { class: 'stack', onsubmit: (e) => {
       e.preventDefault();
       if (!title.value.trim()) return;
-      store.patch(t.id, { title: title.value.trim(), due: due.value || null, notes: notes.value, parentId: parent });
+      const repeat = repeatNow(), list = readSteps();
+      store.patch(t.id, { title: title.value.trim(), due: repeat ? firstDue(repeat, due.value || today()) : due.value || null, notes: notes.value, parentId: parent, repeat, ...((list.length || t.steps) && { steps: list }) });
+      if (list.length && !stepsOf(t).length) { openSteps.add(t.id); render(); }
       close();
     } },
     h('label', { class: 'field' }, 'Task', title),
     h('label', { class: 'field' }, 'Due', due),
     h('div', { class: 'chips' }, btn('Today', setDue(today()), 'small'), btn('Tomorrow', setDue(addDays(today(), 1)), 'small'), btn('Next week', setDue(addDays(today(), 7)), 'small'), btn('No date', setDue(''), 'small')),
+    h('label', { class: 'field' }, 'Repeats', unit), often, onDays,
+    h('div', { class: 'field' }, h('span', null, 'Steps'), steps, h('div', { class: 'chips' }, btn('Add step', () => { const li = stepRow({ id: crypto.randomUUID(), text: '' }); steps.append(li); li.querySelector('[type=text]').focus(); }, 'small', 'plus'))),
     h('label', { class: 'field' }, 'Belongs to', pick),
     h('label', { class: 'field' }, 'Details', notes),
-    h('div', { class: 'foot' }, btn('Delete', () => { close(); removeWithUndo(t, 'Task deleted'); }, 'quiet', 'trash'), h('button', { class: 'btn primary' }, 'Save')));
+    h('div', { class: 'foot' }, btn('Delete', () => { close(); removeWithUndo(t, t.repeat ? 'Repeating task deleted' : 'Task deleted'); }, 'quiet', 'trash'), h('button', { class: 'btn primary' }, 'Save')));
   });
 }
 function removeWithUndo(rec, text) {
@@ -335,8 +415,9 @@ function habitDay(hb, date, done, label) {
 
 function todayView() {
   const day = today();
-  const due = openTasks().filter((t) => t.due && t.due <= day);
-  const finished = activeTasks().filter((t) => t.done && t.doneAt && dayKey(new Date(t.doneAt)) === day);
+  const due = openTasks().filter((t) => !t.top && t.due && t.due <= day);
+  const doneToday = activeTasks().filter((t) => t.done && t.doneAt && dayKey(new Date(t.doneAt)) === day);
+  const finished = doneToday.filter((t) => !t.top), top = [...starred(), ...doneToday.filter((t) => t.top)];
   const habits = store.all('habit').filter((x) => x.days.includes(new Date().getDay())).sort((a, b) => a.createdAt - b.createdAt);
   const waiting = inbox().length;
   const projects = containers('projects').sort((a, b) => (a.due || '9').localeCompare(b.due || '9') || byNew(a, b));
@@ -352,15 +433,16 @@ function todayView() {
   };
   dump.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveDump(); } });
   return [
-    head(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })),
+    head(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), btn('Journal', () => openJournal(day), 'small', 'journal')),
     h('form', { class: 'dump', onsubmit: (e) => { e.preventDefault(); saveDump(); } }, dump, h('button', { class: 'btn ink' }, 'Save')),
     h('div', { class: 'cols' },
       h('div', null,
         eventFinder()(day).length > 0 && section('Happening today', h('ul', { class: 'list' }, eventFinder()(day).map((t) => eventRow(t)))),
+        section('Top three', top.length ? taskList(top) : empty('Tap the star on up to three tasks that matter most.')),
         section('Every day', [dailyList(day), addDaily('adddaily')]),
         section('To do today', [
           due.length + finished.length ? taskList([...due, ...finished]) : empty('Nothing due today.'),
-          addForm('addtoday', 'Add a task for today', (v) => store.add('task', { title: v, due: day, parentId: null, done: false })),
+          addTask('addtoday', 'Add a task for today', () => ({ due: day })),
         ], h('a', { href: '#/tasks' }, 'All tasks')),
         projects.length > 0 && section('Active projects', h('ul', { class: 'list' }, projects.slice(0, 5).map(containerRow)), projects.length > 5 && h('a', { href: '#/library/projects' }, `All ${projects.length}`))),
       h('div', null,
@@ -374,7 +456,7 @@ function todayView() {
 }
 
 function containerRow(c) {
-  const tasks = store.all('task').filter((t) => t.parentId === c.id);
+  const tasks = store.all('task').filter((t) => t.parentId === c.id && !(t.done && t.repeat));
   const done = tasks.filter((t) => t.done).length;
   const notes = notesIn(c.id).length;
   return h('li', { class: 'row' }, h('a', { class: 'rowmain', href: `#/c/${c.id}` },
@@ -389,7 +471,7 @@ function containerRow(c) {
 function inboxView() {
   const list = inbox();
   return [
-    head('Inbox', btn('Capture', () => capture(), 'primary', 'plus')),
+    head('Inbox', btn('New note', () => go(`#/note/${store.add('note', { title: '', body: '', parentId: null }).id}`), '', 'note'), btn('Capture', () => capture(), 'primary', 'plus')),
     h('p', { class: 'lead' }, 'Give each idea a home. Ask: which project will this help first?'),
     list.length ? h('ul', { class: 'list cards' }, list.map((n) => h('li', { class: 'card' },
       h('a', { class: 'rowmain', href: `#/note/${n.id}` }, h('span', { class: 'rowtitle' }, noteName(n)), n.body && n.title && h('span', { class: 'meta' }, h('span', { class: 'clip' }, plainText(n.body).slice(0, 200)))),
@@ -436,7 +518,7 @@ function containerView(id) {
       iconBtn(c.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !c.archived, archivedAt: c.archived ? null : Date.now() }); toast(c.archived ? 'Back in your library' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: c.archived }) }); }, c.archived ? 'on' : ''),
       iconBtn('Delete', 'trash', () => { go(`#/library/${c.type}`); removeWithUndo(c, 'Deleted. Its notes went back to the Inbox.'); })),
     (c.outcome || c.due) && h('p', { class: 'lead' }, c.outcome, c.due && h('span', { class: !c.archived && c.due < today() ? 'late due' : 'due' }, `Finish by ${dueLabel(c.due)}`)),
-    section('Tasks', [tasks.length > 0 && taskList(tasks, { showHome: false }), addForm(`addtask${id}`, 'Add a task', (v) => store.add('task', { title: v, due: null, parentId: id, done: false }))]),
+    section('Tasks', [tasks.length > 0 && taskList(tasks, { showHome: false }), addTask(`addtask${id}`, 'Add a task', () => ({ parentId: id }))]),
     section('Notes', [notes.length > 0 && noteList(notes),
       h('div', { class: 'chips' }, btn('New note', () => go(`#/note/${store.add('note', { title: '', body: '', parentId: id }).id}`), 'small', 'plus'),
         notes.length > 0 && btn('Combine key points', () => combine(c, notes), 'small', 'note'))]),
@@ -470,6 +552,44 @@ const richText = (note) => ({
   tag: (k) => tagLink(k.tag),
   img: (k) => photo(k.id, k.alt, openFile),
 });
+const longDate = (key) => parseDay(key).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+const templates = () => [...store.all('template').sort((a, b) => a.name.localeCompare(b.name)), ...TEMPLATES];
+function useTemplate(id, x) {
+  const n = store.get(id), date = longDate(today());
+  store.patch(id, { title: n.title || fill(x.title, date), body: fill(x.body, date) });
+  const ta = main.querySelector('.body');
+  if (!n.title && /: $/.test(x.title)) { const el = main.querySelector('.title'); el?.focus(); el?.setSelectionRange(el.value.length, el.value.length); } else ta?.focus();
+}
+function saveTemplate(n) {
+  sheet('Save as template', (close) => {
+    const name = h('input', { type: 'text', value: n.title || '', maxlength: 60, required: true, 'data-first': true }), own = store.all('template').sort((a, b) => a.name.localeCompare(b.name));
+    return h('div', { class: 'stack' }, h('form', { class: 'stack wide', onsubmit: (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) return;
+      const now = store.get(n.id) || n;
+      store.add('template', { name: name.value.trim(), title: now.title, body: now.body });
+      close();
+      toast('Template saved. New notes offer it under “Start from”.');
+    } }, h('label', { class: 'field' }, 'Name', name), h('p', { class: 'hint' }, 'Write {{date}} in the note where you want the day it is used.'), h('button', { class: 'btn primary' }, 'Save')),
+    own.length > 0 && h('div', { class: 'field' }, h('span', null, 'Your templates'), h('ul', { class: 'list' }, own.map((x) => h('li', { class: 'row' }, h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.name)), iconBtn(`Delete ${x.name}`, 'trash', () => { close(); removeWithUndo(x, 'Template deleted'); }))))));
+  });
+}
+// One journal note a day, under an id every device agrees on.
+function openJournal(day) {
+  const id = `journal-${day}`;
+  if (!store.get(id)) {
+    store.writeAll([{ id, kind: 'note', now: { title: parseDay(day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), body: JOURNAL, parentId: null, journal: day, createdAt: Date.now() } }]);
+    noteMode = { id, read: false, layer: 'all' };
+  }
+  go(`#/note/${id}`);
+}
+function journalView() {
+  const list = store.all('note').filter((n) => n.journal && !n.archived).sort((a, b) => b.journal.localeCompare(a.journal)), months = new Map();
+  list.forEach((n) => { const m = n.journal.slice(0, 7); months.set(m, [...(months.get(m) || []), n]); });
+  return [h('div', { class: 'crumb' }, h('a', { href: '#/today' }, icon('back'), 'Today')), head('Journal', btn(store.get(`journal-${today()}`) ? 'Open today' : 'Write today', () => openJournal(today()), 'primary', 'edit')),
+    !list.length && empty('One short note a day. What is on your mind, what went well, what you learned.'),
+    [...months].map(([m, l]) => section(parseDay(`${m}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }), noteList(l)))];
+}
 let noteMode = { id: null, read: true, layer: 'all' };
 function noteView(id) {
   const n = store.get(id);
@@ -551,11 +671,14 @@ function noteView(id) {
     });
     const tool = (label, run, cls = '') => h('button', { type: 'button', class: `btn small ${cls}`, onpointerdown: (e) => e.preventDefault(), onclick: run }, label);
     tools = h('div', { class: 'chips' }, tool('Link note', start('[[')), tool('Tag', start('#')), tool('Photo', () => pickPhoto.click()), tool('Bold', surround('**'), 'b'), tool('Highlight', surround('=='), 'hl'), tool('Heading', prefix('## ')), tool('List', prefix('- ')), tool('Checklist', prefix('- [ ] ')), pickPhoto);
-    body = h('div', { class: 'write' }, ta, suggest(ta));
+    const starts = !n.body && h('div', { class: 'chips starts' }, h('span', { class: 'hint' }, 'Start from'), templates().map((x) => tool(x.name, () => useTemplate(id, x), 'quietly')));
+    if (starts) ta.addEventListener('input', () => { starts.hidden = !!ta.value; });
+    body = h('div', { class: 'write' }, starts, ta, suggest(ta));
   }
   return [
-    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : n.review ? `#/review/${n.review}` : '#/inbox' }, icon('back'), n.archived ? 'Archive' : n.review ? 'Reviews' : 'Inbox'),
+    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : n.review ? `#/review/${n.review}` : n.journal ? '#/journal' : '#/inbox' }, icon('back'), n.archived ? 'Archive' : n.review ? 'Reviews' : n.journal ? 'Journal' : 'Inbox'),
       h('div', { class: 'actions' },
+        iconBtn('Save as template', 'note', () => saveTemplate(store.get(id))),
         iconBtn(n.pinned ? 'Unpin' : 'Pin to top', 'pin', () => store.patch(id, { pinned: !n.pinned }), n.pinned ? 'on' : ''),
         iconBtn(n.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !n.archived }); toast(n.archived ? 'Out of the archive' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: n.archived }) }); }, n.archived ? 'on' : ''),
         iconBtn('Delete', 'trash', () => { go(c ? `#/c/${c.id}` : '#/inbox'); removeWithUndo(store.get(id), 'Note deleted'); }))),
@@ -575,7 +698,7 @@ function tasksView() {
   return [head('Tasks'),
     section('Every day', [dailyList(day), addDaily('adddaily')]),
 
-    addForm('addtask', 'Add a task', (v) => store.add('task', { title: v, due: null, parentId: null, done: false })),
+    addTask('addtask', 'Add a task, like “pay rent friday”', () => ({})),
     open.length ? groups.filter(([, l]) => l.length).map(([name, l]) => section(name, taskList(l))) : empty('No open tasks.'),
     done.length > 0 && h('details', { data: { key: 'done' } }, h('summary', null, `Done (${done.length})`), taskList(done.slice(0, 50)))];
 }
@@ -700,7 +823,7 @@ function calendarView() {
         findEvents(d).length > 0 && h('ul', { class: 'list deadlines' }, findEvents(d).map((t) => eventRow(t))),
         ends.length > 0 && h('ul', { class: 'list deadlines' }, ends.map(containerRow)),
         tasks.length > 0 && taskList(tasks),
-        addForm(`addcal${d}`, 'Add a task on this day', (v) => store.add('task', { title: v, due: d, parentId: null, done: false })),
+        addTask(`addcal${d}`, 'Add a task on this day', () => ({ due: d })),
         h('div', { class: 'chips' }, btn('Add an event', () => newEvent(d), 'small', 'plus'))]),
       d <= now && (dailies(d).length || habits.length) ? section('Daily tasks and habits', [dailyList(d),
         habits.length > 0 && h('ul', { class: 'list gaptop' }, habits.map((x) => h('li', { class: 'row habit' }, habitDay(x, d, doneDates(x.id), ''), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title)))))]) : ''),
@@ -718,7 +841,7 @@ function searchView() {
     const cs = store.all('container').filter((c) => match(c.title, c.outcome, extra(c.id)));
     const ns = store.all('note').filter((n) => match(n.title, n.summary, n.body, extra(n.id))).sort(byNew);
     const ds = store.all('daily').filter((d) => match(d.title));
-    const ts = store.all('task').filter((t) => match(t.title, t.notes)).sort((a, b) => !!a.done - !!b.done || byNew(a, b));
+    const ts = store.all('task').filter((t) => match(t.title, t.notes, stepsOf(t).map((s) => s.text).join(' '))).sort((a, b) => !!a.done - !!b.done || byNew(a, b));
     const es = searchEvents(match);
     const parts = [es.length > 0 && section('Events', h('ul', { class: 'list' }, es.slice(0, 50).map((p) => eventRow({ plan: p, start: p.start, end: p.end })))), cs.length > 0 && section('Library', h('ul', { class: 'list' }, cs.map(containerRow))), ns.length > 0 && section('Notes', noteList(ns.slice(0, 100), { showHome: true })), ts.length > 0 && section('Tasks', taskList(ts.slice(0, 100))), ds.length > 0 && section('Every day', h('ul', { class: 'list' }, ds.map((d) => dailyRow(d, today()))))].filter(Boolean);
     results.replaceChildren(...(parts.length ? parts : [empty('No matches. Try fewer words.')]));
@@ -830,7 +953,7 @@ function settingsView() {
 const missing = () => [head('Not here'), empty('This was deleted or moved.', h('a', { class: 'btn', href: '#/today' }, 'Go to Today'))];
 
 /* ---------- navigation ---------- */
-const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, review: reviewView, settings: settingsView };
+const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, journal: journalView, review: reviewView, settings: settingsView };
 const route = () => { const [, name, arg] = location.hash.split('/'); return VIEWS[name] ? { name, arg } : { name: 'today' }; };
 function syncTap() {
   const s = drive.status().code;
@@ -841,7 +964,7 @@ function syncTap() {
 }
 function renderNav() {
   const r = route(), n = inbox().length;
-  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : r.name;
+  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : r.name === 'journal' ? 'today' : r.name;
   const link = (name, label, ic, badge) => h('a', { href: `#/${name}`, 'aria-current': where === name ? 'page' : null }, icon(ic), h('span', null, label), badge > 0 && h('span', { class: 'badge', 'aria-label': `${badge} to sort` }, String(badge)));
   const s = drive.status();
   const syncBtn = h('button', { type: 'button', class: `sync ${s.code}`, onclick: syncTap }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', null, s.text));
@@ -879,7 +1002,7 @@ function render() {
     main.className = 'v-planner';
     if (planner) planner.update();
     else {
-      planner = mountPlanner(main, { back: () => go('#/today'), modes: calModes, tasks: activeTasks, projects: () => containers('projects'), taskList, addForm });
+      planner = mountPlanner(main, { back: () => go('#/today'), modes: calModes, tasks: activeTasks, projects: () => containers('projects'), taskList, addForm: (key, label, onadd) => addForm(key, label, onadd, true) });
       document.title = 'Year planner · Second Brain';
     }
     renderNav();
@@ -897,7 +1020,7 @@ function render() {
   main.className = `v-${r.name}`;
   shown = key;
   renderNav();
-  drafts.forEach(([k, v]) => { const el = byKey(k); if (el) el.value = v; });
+  drafts.forEach(([k, v]) => { const el = byKey(k); if (el && v) { el.value = v; el.dispatchEvent(new Event('input')); } });
   opened.forEach((k) => { const el = byKey(k); if (el) el.open = true; });
   document.title = `${main.querySelector('h1')?.textContent || (r.name === 'note' && store.get(r.arg) ? noteName(store.get(r.arg)) : 'Today')} · Second Brain`;
   if (moved) { window.scrollTo(0, 0); (main.querySelector('[data-focus]') || main).focus({ preventScroll: true }); }
