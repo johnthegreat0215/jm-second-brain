@@ -14,5 +14,8 @@
     { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [{ "name": "Quick capture", "url": "./?capture=1" }],
-  "share_target": { "action": "./", "method": "GET", "params": { "title": "title", "text": "text", "url": "url" } }
+  "share_target": {
+    "action": "./share", "method": "POST", "enctype": "multipart/form-data",
+    "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["image/*", "application/pdf", "text/plain", "audio/*", "video/*"] }] }
+  }
 }

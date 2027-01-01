@@ -5,6 +5,7 @@ import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents,
 import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename, suggest, savePhotos, photo, period } from './brain.js';
 import { openScanner } from './scan.js';
 import { UNITS, cleanRepeat, firstDue, readTask, repeatLabel, tickEdits } from './when.js';
+import { bookmarklet, cleanUrl, fromHash, readClip, titleFromUrl } from './clip.js';
 import { answer, daily, onThisDay, waitLabel, waits } from './resurface.js';
 import { JOURNAL, TEMPLATES, fill } from './templates.js';
 import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill, plainText, refs } from './logic.js';
@@ -186,7 +187,7 @@ function capture({ text = '', mode = 'idea' } = {}) {
     const scanBtn = btn('Scan a document', () => { if (!area.value.trim()) close(); scan(); }, 'small', 'camera');
     return h('div', { class: 'stack' }, area, hint.box, asTask,
       h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'Save as'), radio('idea', 'Idea'), radio('task', 'Task')),
-      days, splitRow, btn('Save', save, 'primary wide'), scanBtn);
+      days, splitRow, btn('Save', save, 'primary wide'), h('div', { class: 'chips' }, scanBtn, btn('Save a web page', () => { const words = area.value.trim(); close(); savePage(readClip({ text: words })); }, 'small', 'link')));
   });
 }
 // A scan joins the note or project it was started from; otherwise it gets its own note in the Inbox.
@@ -202,10 +203,90 @@ function scan(ownerId = null) {
     if (drive.connected()) drive.syncSoon(300);
   });
 }
+async function keepFile(f, ownerId) {
+  const id = crypto.randomUUID();
+  await store.putBlob(id, f);
+  store.add('file', { id, ownerId, name: f.name, mime: f.type, size: f.size, pending: true });
+}
+// Everything saved from outside passes through here, and nothing is kept until Save is pressed.
+function savePage(clip, { files = [], popup = false } = {}) {
+  sheet('Save to Second Brain', (close) => {
+    const link = h('input', { type: 'text', inputmode: 'url', value: clip.url, placeholder: 'https://…', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', oninput: () => look() });
+    const title = h('input', { type: 'text', value: clip.title, maxlength: 300 });
+    const text = h('textarea', { rows: 4, value: clip.text, placeholder: 'The part worth keeping' });
+    const warn = h('p', { class: 'hint late', role: 'alert', hidden: true }), join = h('input', { type: 'checkbox', checked: true }), joinName = h('span');
+    const joinRow = h('label', { class: 'check wide' }, join, joinName);
+    let parent = null, known = null;
+    const pick = homePicker({ parentId: null }, { label: 'File in', onpick: (v) => resolveHome(v, (id) => {
+      parent = id;
+      if (v.startsWith('new:')) { const c = store.get(id); pick.append(h('option', { value: id }, c.title)); pick.value = id; }
+    }) });
+    const look = () => { // the same page saved before?
+      const url = cleanUrl(link.value), old = url && store.all('link').find((l) => cleanUrl(l.url) === url && store.get(l.ownerId)?.kind === 'note');
+      known = old ? store.get(old.ownerId) : null;
+      joinRow.hidden = !known;
+      if (known) joinName.textContent = `Already saved. Add to “${noteName(known)}”`;
+      warn.hidden = true;
+    };
+    look();
+    const paste = btn('Paste', async () => {
+      try {
+        const got = readClip({ text: await navigator.clipboard.readText() });
+        if (got.url) link.value = got.url;
+        if (got.title && !title.value) title.value = got.title;
+        if (got.text) text.value = [text.value.trim(), got.text].filter(Boolean).join('\n\n');
+        if (!got.url && !got.text) toast('There is nothing to paste yet. Copy a link or some text first.');
+        look();
+      } catch { toast('Press and hold in a box to paste.'); link.focus(); }
+    }, 'small', 'clip');
+    const form = h('form', { class: 'stack', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      const url = cleanUrl(link.value), words = text.value.trim(), name = title.value.trim();
+      const fail = (m, el) => { warn.textContent = m; warn.hidden = false; el.focus(); };
+      if (link.value.trim() && !url) return fail('That link does not look right. It should start with https://', link);
+      if (!url && !words && !name && !files.length) return fail('Add a link or some text first.', link);
+      const button = e.submitter || form.querySelector('.primary');
+      button.disabled = true;
+      const adding = known && join.checked, n = adding ? store.get(known.id) : store.add('note', { title: name || titleFromUrl(url) || splitIdea(words || files[0].name).title, body: words, parentId: parent });
+      const extra = adding && words && !n.body.includes(words) ? [words] : [];
+      if (url && !adding) store.add('link', { ownerId: n.id, url, title: '' });
+      const pictures = files.filter((f) => f.type.startsWith('image/'));
+      extra.push(...await savePhotos(pictures, n.id));
+      try { for (const f of files.filter((f) => !pictures.includes(f))) await keepFile(f, n.id); } catch { /* storage problems are already on screen */ }
+      if (extra.length) store.patch(n.id, { body: [store.get(n.id).body.trim(), ...extra].filter(Boolean).join('\n\n') });
+      const where = adding ? `Added to “${noteName(n)}”` : `Saved to ${parent ? store.get(parent)?.title : 'Inbox'}`;
+      if (!popup) { close(); toast(where, { label: 'Open', run: () => go(`#/note/${n.id}`) }); if (drive.connected()) drive.syncSoon(300); return; }
+      form.replaceChildren(h('p', { class: 'savedmsg', role: 'status' }, icon('check'), where));
+      await Promise.all([new Promise((ok) => setTimeout(ok, 900)), Promise.race([drive.sync(), new Promise((ok) => setTimeout(ok, 5000))])]); // time to read it, and to reach Drive
+      window.close();
+      form.append(h('p', { class: 'hint' }, 'You can close this window.'));
+    } },
+    !popup && navigator.clipboard?.readText && paste,
+    files.length > 0 && h('p', { class: 'hint' }, `With ${count(files.length, 'file')}: ${files.map((f) => f.name).join(', ').slice(0, 200)}`),
+    h('label', { class: 'field' }, 'Link', link), joinRow, h('label', { class: 'field' }, 'Title', title), h('label', { class: 'field' }, 'Text', text), h('label', { class: 'field' }, 'File in', pick), warn,
+    h('button', { class: 'btn primary wide', 'data-first': true }, 'Save'));
+    return form;
+  });
+}
+// A page sent by the browser button, in the part of the address after #.
+function takeClip() {
+  if (!location.hash.startsWith('#clip=')) return null;
+  const clip = fromHash(location.hash);
+  history.replaceState(null, '', `${location.pathname}#/inbox`);
+  return clip;
+}
+// Something the offline worker parked after an Android share.
+async function takeShared() {
+  const box = await caches.open('shared-inbox'), about = await (await box.match('./shared/about'))?.json();
+  if (!about) return null;
+  const files = await Promise.all((about.files || []).map(async (f, i) => new File([await (await box.match(`./shared/${i}`)).blob()], f.name || `file ${i + 1}`, { type: f.type })));
+  await caches.delete('shared-inbox');
+  return { clip: readClip(about), files };
+}
 function addIdea(text, parentId = null) {
-  const url = safeUrl(text);
+  const url = cleanUrl(text);
   if (url) { // a bare link becomes a note with the link attached
-    const n = store.add('note', { title: driveType(url) || new URL(url).hostname.replace(/^www\./, ''), body: '', parentId });
+    const n = store.add('note', { title: titleFromUrl(url), body: '', parentId });
     store.add('link', { ownerId: n.id, url, title: '' });
     return n;
   }
@@ -350,11 +431,7 @@ function editDaily(d) {
 function attachBar(ownerId, shown = []) { // photos already visible in the note aren't listed twice
   const list = attachments(ownerId).filter((a) => !shown.includes(a.id));
   const file = h('input', { type: 'file', multiple: true, class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: async (e) => {
-    for (const f of e.target.files) {
-      const id = crypto.randomUUID();
-      try { await store.putBlob(id, f); } catch { return; }
-      store.add('file', { id, ownerId, name: f.name, mime: f.type, size: f.size, pending: true });
-    }
+    try { for (const f of [...e.target.files]) await keepFile(f, ownerId); } catch { return; }
     if (drive.connected()) drive.syncSoon(300);
   } });
   return section('Links and files', [
@@ -964,6 +1041,11 @@ function settingsView() {
             h('button', { class: 'btn small' }, 'Save Client ID'))),
           id && btn('Connect Google Drive', () => { if (navigator.onLine) drive.connect(); else toast('You are offline. Connect when you are back online.'); }, 'primary')],
     ]),
+    section('Save from the web', [
+      matchMedia('(any-hover: hover)').matches && [h('p', null, 'On a computer, drag this button to your bookmarks bar. On any page, select the part you like, then click it.'),
+        h('a', { class: 'btn primary bookmark', href: bookmarklet(drive.redirectUri()), onclick: (e) => { e.preventDefault(); toast('Drag it to your bookmarks bar. If the bar is hidden, press Cmd+Shift+B, or Ctrl+Shift+B on Windows.'); } }, icon('pin'), 'Save to Second Brain')],
+      h('p', null, h('strong', null, 'Android: '), 'install the app, then use Share in any app and pick Second Brain.'),
+      h('p', null, h('strong', null, 'iPhone: '), 'copy the link, then here tap +, Save a web page, Paste.')]),
     !standalone && section('Install', [installEvent ? btn('Install on this device', async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; render(); }, 'primary')
       : h('p', null, ios ? 'In Safari, tap Share, then Add to Home Screen.' : 'In Chrome or Edge, use the install icon in the address bar. In Safari on Mac, choose File, then Add to Dock.'),
     h('p', { class: 'hint' }, 'Once installed it opens like any other app and works offline.')]),
@@ -1067,7 +1149,7 @@ store.on((type, ids) => {
 });
 drive.onStatus(() => { if (route().name === 'settings' && !typing()) render(); else renderNav(); });
 main.addEventListener('focusout', () => setTimeout(() => { if (renderLater && !typing()) render(); }, 200));
-addEventListener('hashchange', render);
+addEventListener('hashchange', () => { const clip = takeClip(); render(); if (clip) savePage(clip, { popup: clip.popup }); });
 addEventListener('online', () => { renderNav(); drive.sync(); });
 addEventListener('offline', renderNav);
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (route().name === 'settings') render(); });
@@ -1090,12 +1172,16 @@ async function start() {
     return;
   }
   const message = await drive.finishSignIn();
-  const params = new URLSearchParams(location.search);
+  const params = new URLSearchParams(location.search), clip = takeClip();
   if (location.search) history.replaceState(null, '', location.pathname + location.hash);
   render();
   if (message) toast(message);
-  const shared = ['title', 'text', 'url'].map((k) => params.get(k)).filter(Boolean);
-  if (shared.length || params.has('capture')) capture({ text: [...new Set(shared)].join('\n') });
+  if (clip) savePage(clip, { popup: clip.popup });
+  else if (params.has('shared')) {
+    const got = await takeShared().catch((e) => { console.error('Share not read', e); return null; });
+    if (got) savePage(got.clip, { files: got.files }); else toast('That share did not come through. Try again.');
+  } else if (params.has('title') || params.has('text') || params.has('url')) savePage(readClip(Object.fromEntries(params))); // installs from before v10
+  else if (params.has('capture')) capture();
   drive.sync();
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator) {
