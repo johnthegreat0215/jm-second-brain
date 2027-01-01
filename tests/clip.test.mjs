@@ -26,8 +26,8 @@ test('what phones share', () => {
 });
 test('the browser button carries the page over, whatever is in it', () => {
   let opened; const code = decodeURIComponent(bookmarklet('https://me.io/app/').slice('javascript:'.length));
-  new Function('open', 'location', 'document', 'getSelection', code)((u) => { opened = u; return {}; }, { href: 'https://a.com/x?utm_source=q' }, { title: '100% "quotes" & #tags' }, () => 'Line 1\nLine 2 %41');
+  new Function('open', 'location', 'document', 'getSelection', code)((u) => { opened = u; return {}; }, { href: 'https://a.com/x?utm_source=q' }, { title: '100% "quotes" & #tags', body: { querySelectorAll: () => [] }, querySelectorAll: () => [] }, () => 'Line 1\nLine 2 %41');
   assert.ok(opened.startsWith('https://me.io/app/#clip='));
-  assert.deepEqual(fromHash(new URL(opened).hash), { url: 'https://a.com/x', title: '100% "quotes" & #tags', text: 'Line 1\nLine 2 %41', popup: true });
+  assert.deepEqual(fromHash(new URL(opened).hash), { url: 'https://a.com/x', title: '100% "quotes" & #tags', text: 'Line 1\nLine 2 %41', popup: true, page: '' });
   for (const bad of ['#clip=', '#clip=%', '#clip=5', '#clip=null', '#/today']) assert.equal(fromHash(bad), null);
 });

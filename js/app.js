@@ -6,6 +6,7 @@ import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename,
 import { openScanner } from './scan.js';
 import { UNITS, cleanRepeat, firstDue, readTask, repeatLabel, tickEdits } from './when.js';
 import { bookmarklet, cleanUrl, fromHash, readClip, titleFromUrl } from './clip.js';
+import { addHighlights, articleBlocks, dropHighlight, highlightLines, markParts, minutes } from './reading.js';
 import { answer, daily, onThisDay, waitLabel, waits } from './resurface.js';
 import { JOURNAL, TEMPLATES, fill } from './templates.js';
 import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill, plainText, refs } from './logic.js';
@@ -29,7 +30,7 @@ const byNew = (a, b) => b.updatedAt - a.updatedAt;
 const byTitle = (a, b) => a.title.localeCompare(b.title);
 const containers = (type) => store.all('container').filter((c) => !c.archived && (!type || c.type === type)).sort(byTitle);
 const home = (r) => (r.parentId && store.get(r.parentId)) || null; // a deleted home sends things back to the inbox
-const inbox = () => store.all('note').filter((n) => !n.archived && !n.review && !n.journal && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
+const inbox = () => store.all('note').filter((n) => !n.archived && !n.review && !n.journal && n.reading !== 'later' && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
 const notesIn = (id) => store.all('note').filter((n) => n.parentId === id && !n.archived).sort((a, b) => !!b.pinned - !!a.pinned || byNew(a, b));
 const activeTasks = () => store.all('task').filter((t) => !home(t)?.archived);
 const openTasks = () => activeTasks().filter((t) => !t.done).sort((a, b) => (a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : a.createdAt - b.createdAt);
@@ -203,19 +204,20 @@ function scan(ownerId = null) {
     if (drive.connected()) drive.syncSoon(300);
   });
 }
-async function keepFile(f, ownerId) {
+async function keepFile(f, ownerId, more = {}) {
   const id = crypto.randomUUID();
   await store.putBlob(id, f);
-  store.add('file', { id, ownerId, name: f.name, mime: f.type, size: f.size, pending: true });
+  store.add('file', { id, ownerId, name: f.name, mime: f.type, size: f.size, pending: true, ...more });
 }
 // Everything saved from outside passes through here, and nothing is kept until Save is pressed.
-function savePage(clip, { files = [], popup = false } = {}) {
+function savePage(clip, { files = [], popup = false, later = !!clip.url && !clip.text && !files.length } = {}) {
   sheet('Save to Second Brain', (close) => {
     const link = h('input', { type: 'text', inputmode: 'url', value: clip.url, placeholder: 'https://…', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', oninput: () => look() });
     const title = h('input', { type: 'text', value: clip.title, maxlength: 300 });
     const text = h('textarea', { rows: 4, value: clip.text, placeholder: 'The part worth keeping' });
     const warn = h('p', { class: 'hint late', role: 'alert', hidden: true }), join = h('input', { type: 'checkbox', checked: true }), joinName = h('span');
-    const joinRow = h('label', { class: 'check wide' }, join, joinName);
+    const joinRow = h('label', { class: 'check wide' }, join, joinName), toRead = h('input', { type: 'checkbox', checked: later }), pageMinutes = minutes(clip.page);
+    const readRow = h('label', { class: 'check wide' }, toRead, h('span', null, 'Put on the reading list', pageMinutes > 0 && h('small', { class: 'hint' }, ` with its text, about ${pageMinutes} min`)));
     let parent = null, known = null;
     const pick = homePicker({ parentId: null }, { label: 'File in', onpick: (v) => resolveHome(v, (id) => {
       parent = id;
@@ -253,9 +255,10 @@ function savePage(clip, { files = [], popup = false } = {}) {
       const pictures = files.filter((f) => f.type.startsWith('image/'));
       extra.push(...await savePhotos(pictures, n.id));
       try { for (const f of files.filter((f) => !pictures.includes(f))) await keepFile(f, n.id); } catch { /* storage problems are already on screen */ }
+      if (toRead.checked) { store.patch(n.id, { reading: 'later', readAdded: Date.now() }); if (clip.page && !articleFile(n.id)) await keepArticle(n.id, clip.page).catch(() => {}); }
       if (extra.length) store.patch(n.id, { body: [store.get(n.id).body.trim(), ...extra].filter(Boolean).join('\n\n') });
-      const where = adding ? `Added to “${noteName(n)}”` : `Saved to ${parent ? store.get(parent)?.title : 'Inbox'}`;
-      if (!popup) { close(); toast(where, { label: 'Open', run: () => go(`#/note/${n.id}`) }); if (drive.connected()) drive.syncSoon(300); return; }
+      const where = adding ? `Added to “${noteName(n)}”` : `Saved to ${toRead.checked ? 'your reading list' : parent ? store.get(parent)?.title : 'Inbox'}`;
+      if (!popup) { close(); toast(where, { label: 'Open', run: () => go(toRead.checked ? `#/read/${n.id}` : `#/note/${n.id}`) }); if (drive.connected()) drive.syncSoon(300); return; }
       form.replaceChildren(h('p', { class: 'savedmsg', role: 'status' }, icon('check'), where));
       await Promise.all([new Promise((ok) => setTimeout(ok, 900)), Promise.race([drive.sync(), new Promise((ok) => setTimeout(ok, 5000))])]); // time to read it, and to reach Drive
       window.close();
@@ -263,11 +266,98 @@ function savePage(clip, { files = [], popup = false } = {}) {
     } },
     !popup && navigator.clipboard?.readText && paste,
     files.length > 0 && h('p', { class: 'hint' }, `With ${count(files.length, 'file')}: ${files.map((f) => f.name).join(', ').slice(0, 200)}`),
-    h('label', { class: 'field' }, 'Link', link), joinRow, h('label', { class: 'field' }, 'Title', title), h('label', { class: 'field' }, 'Text', text), h('label', { class: 'field' }, 'File in', pick), warn,
+    h('label', { class: 'field' }, 'Link', link), joinRow, readRow, h('label', { class: 'field' }, 'Title', title), h('label', { class: 'field' }, 'Text', text), h('label', { class: 'field' }, 'File in', pick), warn,
     h('button', { class: 'btn primary wide', 'data-first': true }, 'Save'));
     return form;
   });
 }
+/* ---------- reading list ---------- */
+const toReadList = () => store.all('note').filter((n) => n.reading === 'later' && !n.archived).sort((a, b) => (b.readAdded || 0) - (a.readAdded || 0));
+const sourceOf = (id) => safeUrl(store.all('link').find((l) => l.ownerId === id)?.url);
+const siteOf = (id) => { const u = sourceOf(id); return u ? new URL(u).hostname.replace(/^www\./, '') : ''; };
+const articleFile = (id) => store.all('file').find((f) => f.ownerId === id && f.article);
+const articles = new Map(); // file id -> text, or null when it could not be fetched
+async function keepArticle(id, text) {
+  const n = store.get(id), name = (noteName(n).replace(/[\\/:*?"<>|]/g, ' ').trim().slice(0, 80) || 'Article');
+  await keepFile(new File([text], `${name}.txt`, { type: 'text/plain' }), id, { article: true });
+  store.patch(id, { minutes: minutes(text) });
+}
+async function loadArticle(f) {
+  let blob = store.hasBlob(f.id) ? await store.getBlob(f.id) : null;
+  if (!blob && f.driveId) { blob = await drive.fetchFile(f.driveId); if (blob) await store.putBlob(f.id, blob).catch(() => {}); } // kept, so it also opens offline
+  articles.set(f.id, blob ? await blob.text() : null);
+}
+function finishReading(n, done) {
+  store.patch(n.id, done ? { reading: 'done', readDone: Date.now() } : { reading: 'later', readDone: null });
+  if (done) toast(home(n) ? 'Finished' : 'Finished. It’s in your Inbox to file.', { label: 'Undo', run: () => store.patch(n.id, { reading: 'later', readDone: null }) });
+}
+function readRow(n) {
+  const c = home(n), marks = distill(n.body, 'highlight').length, done = n.reading === 'done';
+  return h('li', { class: `row task${done ? ' done' : ''}` },
+    h('input', { type: 'checkbox', checked: done, 'aria-label': `Finished: ${noteName(n)}`, data: { key: `r${n.id}` }, onchange: (e) => finishReading(n, e.target.checked) }),
+    h('a', { class: 'rowmain', href: `#/read/${n.id}` }, h('span', { class: 'rowtitle' }, noteName(n)),
+      h('span', { class: 'meta' }, siteOf(n.id) && h('span', null, siteOf(n.id)), n.minutes > 0 && h('span', null, `${n.minutes} min`), marks > 0 && h('span', null, count(marks, 'highlight')), c && h('span', null, swatch(c.type), c.title))));
+}
+function readingView() {
+  const list = toReadList(), done = store.all('note').filter((n) => n.reading === 'done' && !n.archived).sort((a, b) => (b.readDone || 0) - (a.readDone || 0));
+  return [head('Reading list', btn('Add', () => savePage(readClip(), { later: true }), 'primary', 'plus')),
+    list.length ? h('ul', { class: 'list' }, list.map(readRow)) : empty('Nothing waiting. Save a page from the web and tick “Put on the reading list”.'),
+    done.length > 0 && h('details', { data: { key: 'readdone' } }, h('summary', null, `Finished (${done.length})`), h('ul', { class: 'list' }, done.slice(0, 50).map(readRow)))];
+}
+let picked = '';
+function readView(id) {
+  const n = store.get(id);
+  if (!n) return missing();
+  const url = sourceOf(id), f = articleFile(id), text = f && articles.get(f.id), marks = distill(n.body, 'highlight'), done = n.reading === 'done';
+  if (f && text === undefined) loadArticle(f).catch(() => articles.set(f.id, null)).then(() => { if (route().name === 'read' && route().arg === id) { render(); restorePlace(id); } });
+  const highlight = (words) => {
+    const was = store.get(id).body, body = addHighlights(was, words);
+    if (body.trim() === was.trim()) { toast(highlightLines(words).length ? 'Already highlighted' : 'Select a few more words'); return; }
+    store.patch(id, { body });
+    toast('Highlighted', { label: 'Undo', run: () => store.patch(id, { body: was }) });
+  };
+  const unmark = (q) => { const was = store.get(id).body; store.patch(id, { body: dropHighlight(was, q) }); toast('Highlight removed', { label: 'Undo', run: () => store.patch(id, { body: was }) }); };
+  const words = (v) => markParts(v, marks).map((p) => (p.mark ? h('mark', { class: 'mine', title: 'Tap to remove the highlight', onclick: () => { if (getSelection().isCollapsed) unmark(p.mark); } }, p.v) : p.v));
+  const addText = () => sheet('Add the article text', (close) => {
+    const area = h('textarea', { rows: 10, 'data-first': true, placeholder: 'Copy the article, then paste it here', 'aria-label': 'Article text' });
+    return h('div', { class: 'stack' }, area, btn('Save', async () => { if (!area.value.trim()) { area.focus(); return; } const t = area.value.replace(/\r\n?/g, '\n'); try { await keepArticle(id, /\n\s*\n/.test(t) ? t : t.replace(/\n/g, '\n\n')); close(); } catch { /* the reason is already on screen */ } }, 'primary wide'));
+  });
+  const tags = { h: 'h3', li: 'div', quote: 'blockquote', p: 'p' };
+  return [h('div', { class: 'crumb' }, h('a', { href: '#/reading' }, icon('back'), 'Reading list'), h('div', { class: 'actions' }, h('a', { class: 'iconbtn', href: `#/note/${id}`, 'aria-label': 'Open the note', title: 'Open the note' }, icon('edit')))),
+    h('header', { class: 'readhead' }, h('h1', null, noteName(n)), h('p', { class: 'meta' }, siteOf(id) && h('span', null, siteOf(id)), n.minutes > 0 && h('span', null, `${n.minutes} min`), marks.length > 0 && h('span', null, count(marks.length, 'highlight'))),
+      h('div', { class: 'chips' }, url && h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noopener noreferrer' }, icon('link'), 'Open the page'))),
+    text ? [h('p', { class: 'hint' }, 'Select words to highlight them.'), h('article', { class: 'reader', data: { reader: id } }, articleBlocks(text).map((b) => h(tags[b.t], { class: b.t === 'li' ? 'bulleted' : null }, words(b.v))))]
+      : f ? empty(text === undefined ? 'Opening…' : f.pending ? 'Waiting for the device that saved this to sync.' : 'The text is in your Drive. Sync, then try again.', text === null && btn('Try again', () => { articles.delete(f.id); render(); }, 'small'))
+        : empty('Only the link was saved. Read it on its page, then bring back the best lines below. Or paste the text to read it here, also offline.', btn('Add the article text', addText, 'small', 'plus')),
+    section('Highlights', [marks.length > 0 && !text && h('ul', { class: 'points highlight' }, marks.map((m) => h('li', null, h('mark', null, m)))), addForm(`hl${id}`, 'Paste or type a line to keep', highlight)]),
+    h('div', { class: 'chips readend' }, btn(done ? 'Put back on the list' : 'Finished', () => { finishReading(n, !done); if (!done) go('#/reading'); }, done ? '' : 'primary', done ? 'undo' : 'check')),
+    text && h('div', { class: 'pickbar', hidden: !picked }, btn('Highlight', () => { const w = picked; picked = ''; getSelection().removeAllRanges(); highlight(w); }, 'primary', 'draw'))];
+}
+// The place in each article is remembered on this device.
+const placeKey = 'readPlaces';
+function restorePlace(id) {
+  const at = store.setting(placeKey)?.[id], el = main.querySelector('.reader');
+  if (at > 0 && el) scrollTo(0, el.offsetTop + at * el.offsetHeight);
+}
+let placeTimer;
+addEventListener('scroll', () => {
+  const el = main.querySelector('.reader');
+  if (!el) return;
+  clearTimeout(placeTimer);
+  placeTimer = setTimeout(() => {
+    if (!el.isConnected) return;
+    const at = (scrollY - el.offsetTop) / el.offsetHeight, { [el.dataset.reader]: _, ...rest } = store.setting(placeKey) || {};
+    store.setSetting(placeKey, Object.fromEntries([...Object.entries(rest).slice(-99), ...(at > 0.01 && at < 0.97 ? [[el.dataset.reader, at]] : [])]));
+  }, 300);
+}, { passive: true });
+let unpick;
+document.addEventListener('selectionchange', () => {
+  const bar = main.querySelector('.pickbar'), sel = getSelection(), el = main.querySelector('.reader');
+  if (!bar) return;
+  clearTimeout(unpick);
+  if (!sel.isCollapsed && el?.contains(sel.anchorNode) && el.contains(sel.focusNode) && sel.toString().trim()) { picked = sel.toString(); bar.hidden = false; }
+  else unpick = setTimeout(() => { picked = ''; const b = main.querySelector('.pickbar'); if (b) b.hidden = true; }, 400); // phones drop the selection just before the tap arrives
+});
 // A page sent by the browser button, in the part of the address after #.
 function takeClip() {
   if (!location.hash.startsWith('#clip=')) return null;
@@ -528,6 +618,7 @@ function todayView() {
           return h('li', { class: 'row habit' }, habitDay(x, day, done, ''), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title), h('span', { class: 'meta' }, n ? `${n} in a row` : 'Start today')));
         })) : empty('No habits today.', btn('New habit', () => editHabit(), 'small', 'plus')), h('a', { href: '#/habits' }, 'Week view')),
         section('Inbox', waiting ? h('a', { class: 'btn wide', href: '#/inbox' }, `Sort ${count(waiting, 'idea')}`) : empty('All sorted.')),
+        toReadList().length > 0 && section('To read', h('ul', { class: 'list' }, toReadList().slice(0, 2).map(readRow)), h('a', { href: '#/reading' }, toReadList().length > 2 ? `All ${toReadList().length}` : 'Reading list')),
         section('Worth rereading', [
           back.left.length > 0 && h('a', { class: 'gem', href: '#/resurface' }, h('mark', null, back.left[0].text), h('span', { class: 'meta' }, back.done.length ? `${back.left.length} left today` : back.left.length > 1 ? `Reread ${back.left.length} highlights` : 'Reread')),
           !back.left.length && empty(back.done.length ? 'Done for today. More tomorrow.' : 'Highlight the best lines in your notes. They come back here from the next day.'),
@@ -582,7 +673,7 @@ function libraryView(tab = 'projects') {
   const have = new Set(list.map((c) => c.title));
   return [
     head('Library', btn(`New ${t.one.toLowerCase()}`, () => editContainer(null, tab, (c) => go(`#/c/${c.id}`)), 'primary', 'plus')),
-    tabs, h('p', { class: 'lead' }, t.hint),
+    tabs, h('a', { class: 'btn small readlink', href: '#/reading' }, icon('book'), toReadList().length ? `Reading list (${toReadList().length})` : 'Reading list'), h('p', { class: 'lead' }, t.hint),
     list.length ? h('ul', { class: 'list' }, list.map(containerRow)) : empty(t.empty),
     tab === 'areas' && list.length < 3 && h('div', { class: 'chips' }, STARTER_AREAS.filter((a) => !have.has(a)).map((a) => btn(a, () => store.add('container', { type: 'areas', title: a, outcome: '', due: null }), 'small', 'plus'))),
   ];
@@ -778,8 +869,9 @@ function noteView(id) {
     body = h('div', { class: 'write' }, starts, ta, suggest(ta));
   }
   return [
-    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : n.review ? `#/review/${n.review}` : n.journal ? '#/journal' : '#/inbox' }, icon('back'), n.archived ? 'Archive' : n.review ? 'Reviews' : n.journal ? 'Journal' : 'Inbox'),
+    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : n.review ? `#/review/${n.review}` : n.journal ? '#/journal' : n.reading === 'later' ? '#/reading' : '#/inbox' }, icon('back'), n.archived ? 'Archive' : n.review ? 'Reviews' : n.journal ? 'Journal' : n.reading === 'later' ? 'Reading list' : 'Inbox'),
       h('div', { class: 'actions' },
+        (n.reading || sourceOf(id)) && (n.reading === 'later' ? h('a', { class: 'iconbtn on', href: `#/read/${id}`, 'aria-label': 'Read it', title: 'Read it' }, icon('book')) : iconBtn('Put on the reading list', 'book', () => { store.patch(id, { reading: 'later', readAdded: Date.now(), readDone: null }); toast('On your reading list'); })),
         iconBtn('Save as template', 'note', () => saveTemplate(store.get(id))),
         iconBtn(n.pinned ? 'Unpin' : 'Pin to top', 'pin', () => store.patch(id, { pinned: !n.pinned }), n.pinned ? 'on' : ''),
         iconBtn(n.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !n.archived }); toast(n.archived ? 'Out of the archive' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: n.archived }) }); }, n.archived ? 'on' : ''),
@@ -1042,7 +1134,7 @@ function settingsView() {
           id && btn('Connect Google Drive', () => { if (navigator.onLine) drive.connect(); else toast('You are offline. Connect when you are back online.'); }, 'primary')],
     ]),
     section('Save from the web', [
-      matchMedia('(any-hover: hover)').matches && [h('p', null, 'On a computer, drag this button to your bookmarks bar. On any page, select the part you like, then click it.'),
+      matchMedia('(any-hover: hover)').matches && [h('p', null, 'On a computer, drag this button to your bookmarks bar. On any page, select the part you like, then click it. Select nothing to save the whole article for reading.'),
         h('a', { class: 'btn primary bookmark', href: bookmarklet(drive.redirectUri()), onclick: (e) => { e.preventDefault(); toast('Drag it to your bookmarks bar. If the bar is hidden, press Cmd+Shift+B, or Ctrl+Shift+B on Windows.'); } }, icon('pin'), 'Save to Second Brain')],
       h('p', null, h('strong', null, 'Android: '), 'install the app, then use Share in any app and pick Second Brain.'),
       h('p', null, h('strong', null, 'iPhone: '), 'copy the link, then here tap +, Save a web page, Paste.')]),
@@ -1060,7 +1152,7 @@ function settingsView() {
 const missing = () => [head('Not here'), empty('This was deleted or moved.', h('a', { class: 'btn', href: '#/today' }, 'Go to Today'))];
 
 /* ---------- navigation ---------- */
-const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, journal: journalView, resurface: resurfaceView, review: reviewView, settings: settingsView };
+const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, journal: journalView, reading: readingView, read: readView, resurface: resurfaceView, review: reviewView, settings: settingsView };
 const route = () => { const [, name, arg] = location.hash.split('/'); return VIEWS[name] ? { name, arg } : { name: 'today' }; };
 function syncTap() {
   const s = drive.status().code;
@@ -1071,7 +1163,7 @@ function syncTap() {
 }
 function renderNav() {
   const r = route(), n = inbox().length;
-  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : ['journal', 'resurface'].includes(r.name) ? 'today' : r.name;
+  const where = r.name === 'read' ? 'reading' : r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : ['journal', 'resurface'].includes(r.name) ? 'today' : r.name;
   const link = (name, label, ic, badge) => h('a', { href: `#/${name}`, 'aria-current': where === name ? 'page' : null }, icon(ic), h('span', null, label), badge > 0 && h('span', { class: 'badge', 'aria-label': `${badge} to sort` }, String(badge)));
   const s = drive.status();
   const syncBtn = h('button', { type: 'button', class: `sync ${s.code}`, onclick: syncTap }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', null, s.text));
@@ -1079,7 +1171,7 @@ function renderNav() {
   document.getElementById('side').replaceChildren(
     h('div', { class: 'brand' }, 'Second Brain'),
     btn('Capture', () => capture(), 'capture', 'plus'),
-    link('today', 'Today', 'today'), link('inbox', 'Inbox', 'inbox', n), link('tasks', 'Tasks', 'tasks'), link('calendar', 'Calendar', 'calendar'), link('habits', 'Habits', 'habits'), link('search', 'Search', 'search'), link('review', 'Reviews', 'review'),
+    link('today', 'Today', 'today'), link('inbox', 'Inbox', 'inbox', n), link('tasks', 'Tasks', 'tasks'), link('calendar', 'Calendar', 'calendar'), link('habits', 'Habits', 'habits'), link('reading', 'Reading list', 'book'), link('search', 'Search', 'search'), link('review', 'Reviews', 'review'),
     h('div', { class: 'sidepara' }, Object.entries(TYPES).map(([k, t]) => [
       h('a', { class: 'parahead', href: `#/library/${k}`, 'aria-current': open === k ? 'page' : null }, swatch(k), t.many),
       containers(k).slice(0, 8).map((c) => h('a', { class: 'sub', href: `#/c/${c.id}`, 'aria-current': r.name === 'c' && r.arg === c.id ? 'page' : null }, c.title))]),
@@ -1130,7 +1222,7 @@ function render() {
   drafts.forEach(([k, v]) => { const el = byKey(k); if (el && v) { el.value = v; el.dispatchEvent(new Event('input')); } });
   opened.forEach((k) => { const el = byKey(k); if (el) el.open = true; });
   document.title = `${main.querySelector('h1')?.textContent || (r.name === 'note' && store.get(r.arg) ? noteName(store.get(r.arg)) : 'Today')} · Second Brain`;
-  if (moved) { window.scrollTo(0, 0); (main.querySelector('[data-focus]') || main).focus({ preventScroll: true }); }
+  if (moved) { window.scrollTo(0, 0); if (r.name === 'read') requestAnimationFrame(() => restorePlace(r.arg)); (main.querySelector('[data-focus]') || main).focus({ preventScroll: true }); }
   else { window.scrollTo(0, at); if (focus) { const el = byKey(focus); el?.focus({ preventScroll: true }); if (caret) el?.setSelectionRange(...caret); } }
 }
 const typing = () => main.contains(document.activeElement) && document.activeElement.matches('textarea, input:not([type=checkbox]):not([type=radio])');

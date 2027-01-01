@@ -59,6 +59,10 @@ Install first, then connect Drive inside the installed app. On iPhone, the insta
 
 Nothing is kept until you press Save. Tracking codes are removed from links, and a page you saved before is recognised. The page itself isn't downloaded: you keep the link, the title and the text you selected. Reading what was shared is in `js/clip.js`.
 
+## Reading list
+
+Tick **Put on the reading list** when saving a page. From a computer, the browser button also brings the article's text, so it can be read and highlighted in the app, offline too. Elsewhere only the link is saved, and the text can be pasted in. Highlights go into the note, so they come back under Worth rereading. The text is kept as a file in the Attachments folder in Drive. Code: `js/reading.js`.
+
 ## Worth rereading
 
 Today offers up to five highlights or summaries from your notes. **Got it** brings one back after 7 days, then 16, 35, 80, 180 and 365. **Show sooner** brings it back in 3 days and starts over. The page also shows notes from this day a month, six months and whole years ago. The rules are in `js/resurface.js`.

@@ -1,7 +1,7 @@
 // Raise VERSION whenever any app file changes, so installed copies pick up the update.
-const VERSION = 'v10';
+const VERSION = 'v11';
 const CACHE = `second-brain-${VERSION}`;
-const SHELL = ['./', 'css/app.css', 'css/planner.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js', 'js/brain.js', 'js/scan.js', 'js/scan-page.js', 'js/when.js', 'js/resurface.js', 'js/clip.js', 'js/templates.js', 'js/planner.js',
+const SHELL = ['./', 'css/app.css', 'css/planner.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js', 'js/brain.js', 'js/scan.js', 'js/scan-page.js', 'js/when.js', 'js/resurface.js', 'js/clip.js', 'js/reading.js', 'js/templates.js', 'js/planner.js',
   ...['board', 'days', 'grid', 'history', 'holidays', 'ink', 'plans'].map((n) => `js/planner/${n}.js`),
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

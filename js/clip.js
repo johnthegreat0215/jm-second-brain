@@ -1,4 +1,5 @@
 // Turning something shared or pasted into a link, a title and a text. No DOM, no storage. Covered by tests/clip.test.mjs.
+import { MAX_PAGE, grabPage } from './reading.js';
 import { driveType, safeUrl } from './logic.js';
 
 const TRACKING = /^(utm_\w+|fbclid|gclid|dclid|msclkid|igshid?|mc_[ce]id|ref_src|si|_hs\w+)$/i;
@@ -43,8 +44,8 @@ export function fromHash(hash) {
   if (!hash.startsWith('#clip=')) return null;
   try {
     const d = JSON.parse(decodeURIComponent(hash.slice(6)));
-    return d && typeof d === 'object' ? { ...readClip({ url: String(d.url || ''), title: String(d.title || ''), text: String(d.text || '') }), popup: d.pop === 1 } : null;
+    return d && typeof d === 'object' ? { ...readClip({ url: String(d.url || ''), title: String(d.title || ''), text: String(d.text || '') }), popup: d.pop === 1, page: String(d.page || '').slice(0, MAX_PAGE) } : null;
   } catch { return null; }
 }
 // The button for a computer's bookmarks bar.
-export const bookmarklet = (app) => `javascript:${encodeURIComponent(`(()=>{const t=String(getSelection()).slice(0,${MAX_TEXT}),w=open(${JSON.stringify(`${app}#clip=`)}+encodeURIComponent(JSON.stringify({url:location.href,title:document.title,text:t,pop:1})),"_blank","width=500,height=720");if(!w)alert("Allow pop-ups for this site, then try again.")})()`)}`;
+export const bookmarklet = (app) => `javascript:${encodeURIComponent(`(()=>{const t=String(getSelection()).slice(0,${MAX_TEXT}),g=${grabPage},w=open(${JSON.stringify(`${app}#clip=`)}+encodeURIComponent(JSON.stringify({url:location.href,title:document.title,text:t,page:g(document,${MAX_PAGE}),pop:1})),"_blank","width=500,height=720");if(!w)alert("Allow pop-ups for this site, then try again.")})()`)}`;

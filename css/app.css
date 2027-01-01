@@ -318,3 +318,10 @@ button.wiki { border: 0; padding: 0; background: none; color: var(--link); text-
 
 /* saving from the web */
 .savedmsg { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 600; } .savedmsg .icon { color: var(--areas); } .bookmark { cursor: grab; } .stack > .check.wide[hidden] { display: none; }
+
+/* reading list */
+.readlink { margin-top: 14px; } .readhead h1 { font-size: 27px; line-height: 1.25; overflow-wrap: anywhere; } .readhead .meta { margin: 8px 0 0; }
+.reader { max-width: 66ch; margin: 18px 0 30px; font-size: 19px; line-height: 1.7; overflow-wrap: anywhere; } .reader p { margin: 0 0 1em; } .reader h3 { font-size: 22px; line-height: 1.3; margin: 1.5em 0 .5em; } .reader blockquote { margin: 0 0 1em; padding-left: 16px; font-style: italic; color: var(--soft); }
+.reader .bulleted { position: relative; margin: 0 0 .5em; padding-left: 22px; } .reader .bulleted::before { content: '•'; position: absolute; left: 4px; color: var(--soft); } .reader .mine { cursor: pointer; }
+.pickbar { position: fixed; inset: auto 0 calc(96px + env(safe-area-inset-bottom)); z-index: 6; display: flex; justify-content: center; pointer-events: none; } .pickbar[hidden] { display: none; } .pickbar .btn { pointer-events: auto; box-shadow: 0 6px 20px rgb(10 15 28 / .4); } .readend { margin-top: 24px; }
+@media (min-width: 900px) { .pickbar { bottom: 32px; left: 256px; } }
