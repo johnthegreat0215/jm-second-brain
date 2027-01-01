@@ -143,11 +143,12 @@ const lineList = (flushes, label, rows) => h('ol', { class: 'ylist' }, rows.map(
 }));
 const line = (id) => store.get(id);
 const saveLine = (id, text) => (text ? put('line', { ...(line(id) || { id }), text }) : drop('line', id));
-const tickLine = (id, done) => { const l = line(id); if (l) put('line', { ...l, done }); };
+export const tickLine = (id, done) => { const l = line(id); if (l) put('line', { ...l, done }); };
 const tickTask = (id, done) => { const t = store.get(id); if (t) put('task', { ...t, done, doneAt: done ? Date.now() : null }); };
 const todosFor = (year) => yearTodos(store.all('task').map((t) => ({ ...t, made: t.createdAt })), year);
 
-const openGoals = (year) => autoSheet(`Goals for ${year}`, 'Saved as you type.', (fl) => lineList(fl, 'Goal', Array.from({ length: LINES }, (_, i) => {
+export const goalsOf = (year) => Array.from({ length: LINES }, (_, i) => line(goalId(year, i))).filter(Boolean);
+export const openGoals = (year) => autoSheet(`Goals for ${year}`, 'Saved as you type.', (fl) => lineList(fl, 'Goal', Array.from({ length: LINES }, (_, i) => {
   const id = goalId(year, i), l = line(id);
   return { text: l?.text || '', done: l?.done, save: (t) => saveLine(id, t), tick: (on) => tickLine(id, on) };
 })));

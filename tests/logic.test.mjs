@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { merge, streak, addDays, distill, driveType, safeUrl, splitIdea, splitLines, inline } from '../js/logic.js';
+import { merge, streak, addDays, distill, driveType, safeUrl, splitIdea, splitLines, inline, refs, linkKey, plainText } from '../js/logic.js';
 
 const note = (id, updatedAt, body = '', x = {}) => ({ id, kind: 'note', title: id, body, updatedAt, ...x });
 const byId = (r) => Object.fromEntries(r.records.map((x) => [x.id, x]));
@@ -65,4 +65,15 @@ test('capture splitting loses nothing', () => {
   const long = 'word '.repeat(40).trim();
   assert.equal(splitIdea(long).body, long);
   assert.deepEqual(splitLines('- a\n\n2. b\n  c'), ['a', 'b', 'c']);
+});
+test('links, tags and photos are found, and code and addresses are left alone', () => {
+  const r = refs('See [[Trip  Plan]] and **[[Budget]]** #Travel (#japan-2027)\n`#no [[no]]`\n```\n#no\n```\nhttps://x.com/a#frag C# #1 a#b\n# Heading\n![me](photo:pab12)');
+  assert.deepEqual(r, { links: ['trip plan', 'budget'], tags: ['travel', 'japan-2027'], photos: ['pab12'] });
+  assert.equal(linkKey('A [draft]'), linkKey('a (draft)'));
+  assert.deepEqual(refs('#éclair #日本').tags, ['éclair', '日本']);
+});
+test('previews show words only, and distilling still works around links', () => {
+  assert.equal(plainText('## Hi\n- a **b** [[C]] #d ![x](photo:p1)\n\n> q'), 'Hi a b C #d q');
+  assert.deepEqual(distill('x ==see [[Plan]] #now==', 'highlight'), ['see Plan #now']);
+  assert.equal(inline('a [b](https://x.com) c')[1].t, 'a');
 });

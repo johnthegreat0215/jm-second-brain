@@ -57,18 +57,18 @@ export const all = (kind) => [...items.values()].filter((r) => r.kind === kind &
 export const get = (id) => { const r = items.get(id); return live(r) ? r : null; };
 export const snapshot = () => [...items.values()];
 
-export function add(kind, fields) {
+export function add(kind, fields, { quiet = false } = {}) {
   const now = Date.now();
   const r = { id: crypto.randomUUID(), kind, createdAt: now, updatedAt: now, ...fields };
   save([r]);
-  emit('local', [r.id]);
+  emit(quiet ? 'quiet' : 'local', [r.id]);
   return r;
 }
-export function patch(id, changes, { quiet = false } = {}) {
+export function patch(id, changes, { quiet = false, background = false } = {}) {
   const old = items.get(id);
   if (!old) return;
   save([{ ...old, ...changes, updatedAt: Math.max(Date.now(), old.updatedAt + 1) }]);
-  emit(quiet ? 'quiet' : 'local', [id]);
+  emit(background ? 'remote' : quiet ? 'quiet' : 'local', [id]); // 'remote' waits while someone is typing
 }
 // Saves several whole records at once, under ids the caller chose. No `now` means delete.
 export function writeAll(changes) {

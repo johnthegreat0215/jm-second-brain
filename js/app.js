@@ -1,8 +1,9 @@
 import * as store from './store.js';
 import * as drive from './drive.js';
 import { h, icon, markdown, toast, sheet } from './dom.js';
-import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents } from './planner.js';
-import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill } from './logic.js';
+import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents, goalsOf, openGoals, tickLine } from './planner.js';
+import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename, suggest, savePhotos, photo, period } from './brain.js';
+import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill, plainText, refs } from './logic.js';
 
 const TYPES = {
   projects: { one: 'Project', many: 'Projects', hint: 'Has a goal and an end. This is what you are actively working on.', empty: 'A project is something you can finish: “Plan the trip”, “Launch the site”.' },
@@ -23,14 +24,14 @@ const byNew = (a, b) => b.updatedAt - a.updatedAt;
 const byTitle = (a, b) => a.title.localeCompare(b.title);
 const containers = (type) => store.all('container').filter((c) => !c.archived && (!type || c.type === type)).sort(byTitle);
 const home = (r) => (r.parentId && store.get(r.parentId)) || null; // a deleted home sends things back to the inbox
-const inbox = () => store.all('note').filter((n) => !n.archived && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
+const inbox = () => store.all('note').filter((n) => !n.archived && !n.review && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
 const notesIn = (id) => store.all('note').filter((n) => n.parentId === id && !n.archived).sort((a, b) => !!b.pinned - !!a.pinned || byNew(a, b));
 const activeTasks = () => store.all('task').filter((t) => !home(t)?.archived);
 const openTasks = () => activeTasks().filter((t) => !t.done).sort((a, b) => (a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : a.createdAt - b.createdAt);
 const tasksIn = (id) => store.all('task').filter((t) => t.parentId === id).sort((a, b) => !!a.done - !!b.done || (a.due || '9').localeCompare(b.due || '9') || a.createdAt - b.createdAt);
 const attachments = (id) => [...store.all('link'), ...store.all('file')].filter((a) => a.ownerId === id).sort((a, b) => a.createdAt - b.createdAt);
 const doneDates = (habitId) => new Set(store.all('check').filter((c) => c.habitId === habitId && c.on).map((c) => c.date));
-const noteName = (n) => n.title || n.body?.trim().split('\n')[0].slice(0, 80) || 'Untitled note';
+const noteName = (n) => n.title || plainText(n.body).slice(0, 80) || 'Untitled note';
 
 function dueLabel(key) {
   const diff = Math.round((parseDay(key) - parseDay(today())) / 864e5);
@@ -92,10 +93,10 @@ const taskList = (list, opts) => h('ul', { class: 'list' }, list.map((t) => task
 
 function noteRow(n, { showHome = false } = {}) {
   const c = home(n);
-  const text = n.summary || distill(n.body, 'highlight')[0] || (n.title ? n.body : '') || '';
+  const text = n.summary || distill(n.body, 'highlight')[0] || (n.title ? plainText(n.body) : '') || '';
   return h('li', { class: 'row' }, h('a', { class: 'rowmain', href: `#/note/${n.id}` },
     h('span', { class: 'rowtitle' }, n.pinned && icon('pin'), noteName(n)),
-    (text || (showHome && c)) && h('span', { class: 'meta' }, showHome && c && h('span', null, swatch(c.type), c.title), text && h('span', { class: 'clip' }, text.replace(/[*=#`>]/g, '').slice(0, 160)))));
+    (text || (showHome && c)) && h('span', { class: 'meta' }, showHome && c && h('span', null, swatch(c.type), c.title), text && h('span', { class: 'clip' }, text.slice(0, 160)))));
 }
 const noteList = (list, opts) => h('ul', { class: 'list' }, list.map((n) => noteRow(n, opts)));
 
@@ -195,7 +196,7 @@ function editContainer(c, type = 'projects', done, cancelled) {
       if (!title.value.trim()) return;
       const f = { title: title.value.trim(), outcome: outcome.value.trim(), type: kind.value, due: kind.value === 'projects' ? due.value || null : null };
       saved = true;
-      if (c) store.patch(c.id, f); else c = store.add('container', f);
+      if (c) store.patch(c.id, f.title === c.title ? f : { ...f, aliases: aliasesAfterRename(c, c.title) }); else c = store.add('container', f);
       close();
       done?.(c);
     } },
@@ -250,8 +251,8 @@ function editDaily(d) {
 }
 
 /* ---------- links and files ---------- */
-function attachBar(ownerId) {
-  const list = attachments(ownerId);
+function attachBar(ownerId, shown = []) { // photos already visible in the note aren't listed twice
+  const list = attachments(ownerId).filter((a) => !shown.includes(a.id));
   const file = h('input', { type: 'file', multiple: true, class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: async (e) => {
     for (const f of e.target.files) {
       const id = crypto.randomUUID();
@@ -376,7 +377,7 @@ function inboxView() {
     head('Inbox', btn('Capture', () => capture(), 'primary', 'plus')),
     h('p', { class: 'lead' }, 'Give each idea a home. Ask: which project will this help first?'),
     list.length ? h('ul', { class: 'list cards' }, list.map((n) => h('li', { class: 'card' },
-      h('a', { class: 'rowmain', href: `#/note/${n.id}` }, h('span', { class: 'rowtitle' }, noteName(n)), n.body && n.title && h('span', { class: 'meta' }, h('span', { class: 'clip' }, n.body.slice(0, 200)))),
+      h('a', { class: 'rowmain', href: `#/note/${n.id}` }, h('span', { class: 'rowtitle' }, noteName(n)), n.body && n.title && h('span', { class: 'meta' }, h('span', { class: 'clip' }, plainText(n.body).slice(0, 200)))),
       h('div', { class: 'chips' },
         homePicker(n, { inboxLabel: 'File in…', label: `File ${noteName(n)} in`, onpick: (v) => resolveHome(v, (id) => { if (id) { store.patch(n.id, { parentId: id }); toast(`Filed in ${store.get(id).title}`, { label: 'Undo', run: () => store.patch(n.id, { parentId: null }) }); } }) }),
         attachments(n.id).length === 0 && btn('Make a task', () => {
@@ -417,13 +418,14 @@ function containerView(id) {
   return [
     h('div', { class: 'crumb' }, h('a', { href: `#/library/${c.archived ? 'archive' : c.type}` }, icon('back'), c.archived ? 'Archive' : TYPES[c.type].many)),
     head([swatch(c.archived ? 'archive' : c.type), c.title], iconBtn('Edit', 'edit', () => editContainer(c)),
-      iconBtn(c.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !c.archived }); toast(c.archived ? 'Back in your library' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: c.archived }) }); }, c.archived ? 'on' : ''),
+      iconBtn(c.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !c.archived, archivedAt: c.archived ? null : Date.now() }); toast(c.archived ? 'Back in your library' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: c.archived }) }); }, c.archived ? 'on' : ''),
       iconBtn('Delete', 'trash', () => { go(`#/library/${c.type}`); removeWithUndo(c, 'Deleted. Its notes went back to the Inbox.'); })),
     (c.outcome || c.due) && h('p', { class: 'lead' }, c.outcome, c.due && h('span', { class: !c.archived && c.due < today() ? 'late due' : 'due' }, `Finish by ${dueLabel(c.due)}`)),
     section('Tasks', [tasks.length > 0 && taskList(tasks, { showHome: false }), addForm(`addtask${id}`, 'Add a task', (v) => store.add('task', { title: v, due: null, parentId: id, done: false }))]),
     section('Notes', [notes.length > 0 && noteList(notes),
       h('div', { class: 'chips' }, btn('New note', () => go(`#/note/${store.add('note', { title: '', body: '', parentId: id }).id}`), 'small', 'plus'),
         notes.length > 0 && btn('Combine key points', () => combine(c, notes), 'small', 'note'))]),
+    backlinks(c),
     attachBar(id),
   ];
 }
@@ -438,6 +440,21 @@ function combine(c, notes) {
   go(`#/note/${store.add('note', { title: `${c.title}: draft`, body, parentId: c.id }).id}`);
 }
 
+function backlinks(r) {
+  const from = linkedFrom(r.id).sort(byNew), near = r.kind === 'note' ? relatedByTag(r) : [];
+  return [from.length > 0 && section('Linked from', noteList(from, { showHome: true })), near.length > 0 && section('Shares a tag', noteList(near, { showHome: true }))];
+}
+const tagLink = (tag, n) => h('a', { class: 'tag', href: `#/tag/${encodeURIComponent(tag)}` }, `#${tag}`, n && h('small', null, String(n)));
+// What [[links]], #tags and photos look like when reading a note.
+const richText = (note) => ({
+  wiki: (k) => {
+    const t = resolve(k.title);
+    if (t) return h('a', { class: 'wiki', href: t.kind === 'note' ? `#/note/${t.id}` : `#/c/${t.id}` }, t.kind !== 'note' && swatch(t.archived ? 'archive' : t.type), t.title || k.title);
+    return h('button', { type: 'button', class: 'wiki new', title: 'Create this note', onclick: () => go(`#/note/${store.add('note', { title: k.title, body: '', parentId: home(note)?.id || null }).id}`) }, k.title);
+  },
+  tag: (k) => tagLink(k.tag),
+  img: (k) => photo(k.id, k.alt, openFile),
+});
 let noteMode = { id: null, read: true, layer: 'all' };
 function noteView(id) {
   const n = store.get(id);
@@ -445,8 +462,9 @@ function noteView(id) {
   if (noteMode.id !== id) noteMode = { id, read: !!n.body, layer: 'all' };
   const c = home(n);
   const save = (f) => store.patch(id, f, { quiet: true });
+  const firstTitle = n.title, aliases = aliasesAfterRename(n, firstTitle);
   const grow = (el) => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; };
-  const title = h('textarea', { class: 'title', rows: 1, value: n.title, placeholder: 'Untitled note', 'aria-label': 'Title', maxlength: 500, data: { key: 'title' }, oninput: (e) => { e.target.value = e.target.value.replace(/\n/g, ' '); grow(e.target); save({ title: e.target.value }); } });
+  const title = h('textarea', { class: 'title', rows: 1, value: n.title, placeholder: 'Untitled note', 'aria-label': 'Title', maxlength: 500, data: { key: 'title' }, oninput: (e) => { e.target.value = e.target.value.replace(/\n/g, ' '); grow(e.target); save({ title: e.target.value, ...(aliases.length && { aliases }) }); } });
   const summary = h('textarea', { class: 'summary', rows: 1, value: n.summary || '', placeholder: 'Sum it up in your own words', 'aria-label': 'Summary', data: { key: 'summary' }, oninput: (e) => { grow(e.target); save({ summary: e.target.value }); } });
   requestAnimationFrame(() => [title, summary].forEach(grow));
   const setMode = (m) => { Object.assign(noteMode, m); render(); if (m.read === false) main.querySelector('.body')?.focus(); };
@@ -461,11 +479,11 @@ function noteView(id) {
       const lines = store.get(id).body.split('\n');
       lines[line] = lines[line].replace(/\[([ xX])\]/, (_, x) => (x === ' ' ? '[x]' : '[ ]'));
       store.patch(id, { body: lines.join('\n') });
-    }) : empty('This note is empty.'))
+    }, richText(n)) : empty('This note is empty.'))
       : points.length ? h('ul', { class: `points ${layer}` }, points.map((p) => h('li', null, layer === 'highlight' ? h('mark', null, p) : p)))
         : empty(layer === 'bold' ? 'Nothing bold yet. Edit the note and bold the best lines.' : 'No highlights yet. Edit the note and highlight the best of the bold lines.');
   } else {
-    const ta = h('textarea', { class: 'body', rows: 12, value: n.body, placeholder: 'Write here…', 'aria-label': 'Note', data: { key: 'body' }, oninput: () => { grow(ta); save({ body: ta.value }); } });
+    const ta = h('textarea', { class: 'body', rows: 12, value: n.body, placeholder: 'Write here…', 'aria-label': 'Note', data: { key: 'body', note: id }, oninput: () => { grow(ta); save({ body: ta.value }); } });
     requestAnimationFrame(() => grow(ta));
     const surround = (mark) => () => {
       const { selectionStart: a, selectionEnd: b, value } = ta;
@@ -489,17 +507,39 @@ function noteView(id) {
       ta.setSelectionRange(ta.value.indexOf('\n', start) < 0 ? ta.value.length : ta.value.indexOf('\n', start), ta.value.indexOf('\n', start) < 0 ? ta.value.length : ta.value.indexOf('\n', start));
       ta.dispatchEvent(new Event('input'));
     };
+    // Types the opening mark, so the suggestions come up.
+    const start = (mark) => () => {
+      const gap = mark === '#' && /\S$/.test(ta.value.slice(0, ta.selectionStart)) ? ' ' : '';
+      ta.focus();
+      ta.setRangeText(gap + mark, ta.selectionStart, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input'));
+    };
+    const addPhotos = async (files) => {
+      const marks = await savePhotos(files, id);
+      if (!marks.length) return;
+      const text = marks.join('\n');
+      if (!ta.isConnected) { const now = store.get(id); if (now) store.patch(id, { body: `${now.body}\n${text}\n` }); return; } // the note was left meanwhile
+      const before = ta.value.slice(0, ta.selectionStart);
+      ta.setRangeText(`${before && !before.endsWith('\n') ? '\n' : ''}${text}\n`, ta.selectionStart, ta.selectionEnd, 'end');
+      ta.dispatchEvent(new Event('input'));
+      if (marks.length < files.length) toast(`${marks.length} of ${files.length} photos added. The rest could not be read or saved.`);
+      else toast(marks.length === 1 ? 'Photo added. Tap Done to see it.' : `${marks.length} photos added. Tap Done to see them.`);
+    };
+    const pickPhoto = h('input', { type: 'file', accept: 'image/*', multiple: true, class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: (e) => { addPhotos([...e.target.files]); e.target.value = ''; } });
+    const pictures = (list) => [...(list || [])].filter((f) => f.type.startsWith('image/'));
+    ta.addEventListener('paste', (e) => { const p = pictures(e.clipboardData?.files); if (p.length) { e.preventDefault(); addPhotos(p); } });
+    ta.addEventListener('drop', (e) => { const p = pictures(e.dataTransfer?.files); if (p.length) { e.preventDefault(); addPhotos(p); } });
     ta.addEventListener('keydown', (e) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (e.key === 'b') { e.preventDefault(); surround('**')(); }
       if (e.key === 'h' || e.key === 'e') { e.preventDefault(); surround('==')(); }
     });
     const tool = (label, run, cls = '') => h('button', { type: 'button', class: `btn small ${cls}`, onpointerdown: (e) => e.preventDefault(), onclick: run }, label);
-    tools = h('div', { class: 'chips' }, tool('Bold', surround('**'), 'b'), tool('Highlight', surround('=='), 'hl'), tool('Heading', prefix('## ')), tool('List', prefix('- ')), tool('Checklist', prefix('- [ ] ')));
-    body = ta;
+    tools = h('div', { class: 'chips' }, tool('Link note', start('[[')), tool('Tag', start('#')), tool('Photo', () => pickPhoto.click()), tool('Bold', surround('**'), 'b'), tool('Highlight', surround('=='), 'hl'), tool('Heading', prefix('## ')), tool('List', prefix('- ')), tool('Checklist', prefix('- [ ] ')), pickPhoto);
+    body = h('div', { class: 'write' }, ta, suggest(ta));
   }
   return [
-    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : '#/inbox' }, icon('back'), n.archived ? 'Archive' : 'Inbox'),
+    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : n.review ? `#/review/${n.review}` : '#/inbox' }, icon('back'), n.archived ? 'Archive' : n.review ? 'Reviews' : 'Inbox'),
       h('div', { class: 'actions' },
         iconBtn(n.pinned ? 'Unpin' : 'Pin to top', 'pin', () => store.patch(id, { pinned: !n.pinned }), n.pinned ? 'on' : ''),
         iconBtn(n.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !n.archived }); toast(n.archived ? 'Out of the archive' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: n.archived }) }); }, n.archived ? 'on' : ''),
@@ -508,7 +548,8 @@ function noteView(id) {
       h('div', { class: 'notebar' }, tools, btn(noteMode.read ? 'Edit' : 'Done', () => setMode({ read: !noteMode.read, layer: 'all' }), noteMode.read ? 'small' : 'small primary')),
       body),
     h('label', { class: 'field inlinefield' }, 'Filed in', homePicker(n, { onpick: (v) => resolveHome(v, (p) => store.patch(id, { parentId: p })) })),
-    attachBar(id),
+    backlinks(n),
+    attachBar(id, refs(n.body).photos),
   ];
 }
 
@@ -657,7 +698,7 @@ function searchView() {
   const run = () => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const match = (...texts) => { const s = texts.filter(Boolean).join(' ').toLowerCase(); return words.every((w) => s.includes(w)); };
-    if (!words.length) { results.replaceChildren(empty('Search notes, tasks, projects, links and files.')); return; }
+    if (!words.length) { const tags = allTags(); results.replaceChildren(tags.length ? section('Tags', h('div', { class: 'chips' }, tags.map((t) => tagLink(t.tag, t.n)))) : empty('Search notes, tasks, projects, links and files. Write #anything in a note to tag it, and your tags appear here.')); return; }
     const extra = (id) => attachments(id).map((a) => `${a.title || ''} ${a.name || ''} ${a.url || ''}`).join(' ');
     const cs = store.all('container').filter((c) => match(c.title, c.outcome, extra(c.id)));
     const ns = store.all('note').filter((n) => match(n.title, n.summary, n.body, extra(n.id))).sort(byNew);
@@ -671,7 +712,55 @@ function searchView() {
   return [head('Search'), h('input', { type: 'search', class: 'big', value: query, placeholder: 'Search everything', 'aria-label': 'Search everything', data: { key: 'search', focus: '1' }, oninput: (e) => { query = e.target.value; run(); } }), results];
 }
 
-function reviewView() {
+function tagView(raw = '') {
+  let tag = raw;
+  try { tag = decodeURIComponent(raw); } catch { /* shown as it is */ }
+  const list = tagged(tag), notes = list.filter((r) => r.kind === 'note').sort(byNew), tasks = list.filter((r) => r.kind === 'task');
+  return [h('div', { class: 'crumb' }, h('a', { href: '#/search' }, icon('back'), 'All tags')), head(`#${tag}`),
+    !list.length && empty('Nothing has this tag any more.'),
+    notes.length > 0 && section('Notes', noteList(notes, { showHome: true })), tasks.length > 0 && section('Tasks', taskList(tasks))];
+}
+
+const REVIEWS = [['week', 'Weekly'], ['month', 'Monthly'], ['year', 'Yearly']];
+const reviewTabs = (on) => h('nav', { class: 'seg reviewtabs', 'aria-label': 'Reviews' }, REVIEWS.map(([k, label]) => h('a', { href: `#/review/${k}`, 'aria-current': k === on ? 'page' : null }, label)));
+let looking = { month: null, year: null };
+// In the first days of a month or year, the one that just ended is the one to look back on.
+function reviewStart(kind) {
+  const d = new Date();
+  if (kind === 'month') return dayKey(new Date(d.getFullYear(), d.getMonth() - (d.getDate() <= 7 ? 1 : 0), 1, 12)).slice(0, 7);
+  return String(d.getFullYear() - (d.getMonth() === 0 ? 1 : 0));
+}
+function longReview(kind) {
+  const key = (looking[kind] ||= reviewStart(kind)), month = kind === 'month', year = Number(key.slice(0, 4)), m = Number(key.slice(5, 7)) - 1;
+  const from = month ? `${key}-01` : `${key}-01-01`, to = month ? dayKey(new Date(year, m + 1, 0, 12)) : `${key}-12-31`;
+  const name = month ? parseDay(from).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : key;
+  const p = period(from, to), goals = goalsOf(year), noteId = `review-${key}`, written = store.get(noteId);
+  const move = (n) => { looking[kind] = month ? dayKey(new Date(year, m + n, 1, 12)).slice(0, 7) : String(year + n); render(); };
+  const stat = (n, label) => h('div', null, h('strong', null, String(n)), h('span', null, label));
+  const write = () => {
+    if (!written) {
+      const facts = [`- ${count(p.tasks.length, 'task')} done`, `- ${count(p.notes.length, 'new note')}`, p.rate !== null && `- ${p.rate}% of habits kept`, ...p.projects.map((c) => `- Finished project: [[${c.title}]]`), ...goals.map((g) => `- Goal ${g.done ? 'reached' : 'still open'}: ${g.text}`)].filter(Boolean);
+      const ask = month ? ['What went well?', 'What got in the way?', 'What did I learn?', 'What matters most next month?'] : ['What am I proud of?', 'What was hard?', 'What did I learn?', 'What do I want to stop, start and keep doing?', `What matters most in ${year + 1}?`];
+      store.add('note', { id: noteId, review: kind, title: `${month ? 'Monthly' : 'Yearly'} review: ${name}`, parentId: null, body: [`## ${name} in numbers`, ...facts, '', ...ask.flatMap((q) => [`## ${q}`, '', ''])].join('\n') });
+      noteMode = { id: noteId, read: false, layer: 'all' };
+    }
+    go(`#/note/${noteId}`);
+  };
+  const past = store.all('note').filter((n) => n.review === kind || (!month && n.review === 'month' && n.id.startsWith(`review-${key}-`))).filter((n) => n.id !== noteId).sort((a, b) => b.id.localeCompare(a.id));
+  return [head('Reviews'), reviewTabs(kind),
+    h('div', { class: 'sechead period' }, h('h2', null, name), h('div', { class: 'actions' }, iconBtn(`Previous ${kind}`, 'back', () => move(-1)), iconBtn(`Next ${kind}`, 'back', () => move(1), 'flip'))),
+    h('div', { class: 'stats' }, stat(p.tasks.length, p.tasks.length === 1 ? 'task done' : 'tasks done'), stat(p.notes.length, p.notes.length === 1 ? 'new note' : 'new notes'), stat(p.rate === null ? '–' : `${p.rate}%`, 'habits kept'), stat(p.projects.length, p.projects.length === 1 ? 'project finished' : 'projects finished')),
+    btn(written ? 'Open my review' : `Write my ${month ? 'monthly' : 'yearly'} review`, write, 'primary', 'edit'),
+    section(`Goals for ${year}`, goals.length ? h('ul', { class: 'list' }, goals.map((g) => h('li', { class: `row task${g.done ? ' done' : ''}` }, h('input', { type: 'checkbox', checked: !!g.done, 'aria-label': `Reached: ${g.text}`, data: { key: g.id }, onchange: (e) => tickLine(g.id, e.target.checked) }), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, g.text)))))
+      : empty('No goals yet. They live on your year planner.'), h('button', { type: 'button', class: 'textbtn', onclick: () => openGoals(year) }, goals.length ? 'Edit goals' : 'Set goals')),
+    !month && h('div', { class: 'chips' }, btn(`Set goals for ${year + 1}`, () => openGoals(year + 1), 'small', 'flag')),
+    p.habits.length > 0 && section('Habits', h('ul', { class: 'list' }, p.habits.map((x) => h('li', { class: 'row' }, h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title), h('span', { class: 'meta' }, `${x.done} of ${count(x.due, 'day')}`)), h('progress', { class: 'green', max: x.due, value: x.done, 'aria-label': `${x.title}, share done` }))))),
+    p.projects.length > 0 && section('Finished projects', h('ul', { class: 'list' }, p.projects.map(containerRow))),
+    p.tasks.length > 0 && h('details', { data: { key: 'rdone' } }, h('summary', null, `Tasks done (${p.tasks.length})`), taskList(p.tasks.slice(0, 200))),
+    past.length > 0 && section('Earlier reviews', noteList(past))];
+}
+function reviewView(kind) {
+  if (kind === 'month' || kind === 'year') return longReview(kind);
   const day = today();
   const late = openTasks().filter((t) => t.due && t.due < day);
   const projects = containers('projects');
@@ -679,7 +768,7 @@ function reviewView() {
   const waiting = inbox().length;
   const last = store.all('review').sort(byNew)[0];
   const step = (ok, title, text, body) => h('li', { class: `step${ok ? ' ok' : ''}` }, h('span', { class: 'tick' }, ok && icon('check')), h('div', null, h('h2', null, title), h('p', null, text), body));
-  return [head('Weekly review'),
+  return [head('Reviews'), reviewTabs('week'),
     h('p', { class: 'lead' }, last ? `Last done ${dueLabel(dayKey(new Date(last.updatedAt))).toLowerCase()}. ` : '', 'Ten minutes, once a week, keeps the system trustworthy.'),
     h('ol', { class: 'steps' },
       step(!waiting, 'Clear the inbox', waiting ? `${count(waiting, 'idea')} to sort.` : 'All sorted.', waiting > 0 && h('a', { class: 'btn small', href: '#/inbox' }, 'Open inbox')),
@@ -726,7 +815,7 @@ function settingsView() {
 const missing = () => [head('Not here'), empty('This was deleted or moved.', h('a', { class: 'btn', href: '#/today' }, 'Go to Today'))];
 
 /* ---------- navigation ---------- */
-const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, review: reviewView, settings: settingsView };
+const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, review: reviewView, settings: settingsView };
 const route = () => { const [, name, arg] = location.hash.split('/'); return VIEWS[name] ? { name, arg } : { name: 'today' }; };
 function syncTap() {
   const s = drive.status().code;
@@ -737,7 +826,7 @@ function syncTap() {
 }
 function renderNav() {
   const r = route(), n = inbox().length;
-  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name;
+  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : r.name;
   const link = (name, label, ic, badge) => h('a', { href: `#/${name}`, 'aria-current': where === name ? 'page' : null }, icon(ic), h('span', null, label), badge > 0 && h('span', { class: 'badge', 'aria-label': `${badge} to sort` }, String(badge)));
   const s = drive.status();
   const syncBtn = h('button', { type: 'button', class: `sync ${s.code}`, onclick: syncTap }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', null, s.text));
@@ -745,7 +834,7 @@ function renderNav() {
   document.getElementById('side').replaceChildren(
     h('div', { class: 'brand' }, 'Second Brain'),
     btn('Capture', () => capture(), 'capture', 'plus'),
-    link('today', 'Today', 'today'), link('inbox', 'Inbox', 'inbox', n), link('tasks', 'Tasks', 'tasks'), link('calendar', 'Calendar', 'calendar'), link('habits', 'Habits', 'habits'), link('search', 'Search', 'search'), link('review', 'Weekly review', 'review'),
+    link('today', 'Today', 'today'), link('inbox', 'Inbox', 'inbox', n), link('tasks', 'Tasks', 'tasks'), link('calendar', 'Calendar', 'calendar'), link('habits', 'Habits', 'habits'), link('search', 'Search', 'search'), link('review', 'Reviews', 'review'),
     h('div', { class: 'sidepara' }, Object.entries(TYPES).map(([k, t]) => [
       h('a', { class: 'parahead', href: `#/library/${k}`, 'aria-current': open === k ? 'page' : null }, swatch(k), t.many),
       containers(k).slice(0, 8).map((c) => h('a', { class: 'sub', href: `#/c/${c.id}`, 'aria-current': r.name === 'c' && r.arg === c.id ? 'page' : null }, c.title))]),
@@ -758,7 +847,7 @@ function renderNav() {
   const bar = h('div', { class: 'topbar' }, syncBtn.cloneNode(true), h('div', { class: 'actions' },
     h('a', { class: 'iconbtn', href: '#/inbox', 'aria-label': `Inbox, ${n} to sort` }, icon('inbox'), n > 0 && h('span', { class: 'badge' }, String(n))),
     h('a', { class: 'iconbtn', href: '#/tasks', 'aria-label': 'Tasks' }, icon('tasks')),
-    h('a', { class: 'iconbtn', href: '#/review', 'aria-label': 'Weekly review' }, icon('review')),
+    h('a', { class: 'iconbtn', href: '#/review', 'aria-label': 'Reviews' }, icon('review')),
     h('a', { class: 'iconbtn', href: '#/search', 'aria-label': 'Search' }, icon('search')),
     h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('settings'))));
   bar.querySelector('.sync').addEventListener('click', syncTap);
@@ -784,6 +873,7 @@ function render() {
   planner?.close();
   planner = null;
   const focus = !moved && main.contains(document.activeElement) && document.activeElement.dataset.key;
+  const caret = focus && document.activeElement.matches('textarea') ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const drafts = moved ? [] : [...main.querySelectorAll('[data-draft]')].map((el) => [el.dataset.key, el.value]);
   const opened = moved ? [] : [...main.querySelectorAll('details[data-key][open]')].map((el) => el.dataset.key);
   const at = window.scrollY;
@@ -796,7 +886,7 @@ function render() {
   opened.forEach((k) => { const el = byKey(k); if (el) el.open = true; });
   document.title = `${main.querySelector('h1')?.textContent || (r.name === 'note' && store.get(r.arg) ? noteName(store.get(r.arg)) : 'Today')} · Second Brain`;
   if (moved) { window.scrollTo(0, 0); (main.querySelector('[data-focus]') || main).focus({ preventScroll: true }); }
-  else { window.scrollTo(0, at); if (focus) byKey(focus)?.focus({ preventScroll: true }); }
+  else { window.scrollTo(0, at); if (focus) { const el = byKey(focus); el?.focus({ preventScroll: true }); if (caret) el?.setSelectionRange(...caret); } }
 }
 const typing = () => main.contains(document.activeElement) && document.activeElement.matches('textarea, input:not([type=checkbox]):not([type=radio])');
 

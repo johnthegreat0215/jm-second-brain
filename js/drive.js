@@ -100,7 +100,7 @@ async function uploadPending(root) {
   for (const f of waiting) {
     try {
       const done = await upload(await store.getBlob(f.id), { name: f.name, parents: [dir] });
-      store.patch(f.id, { pending: false, driveId: done.id, url: done.webViewLink });
+      store.patch(f.id, { pending: false, driveId: done.id, url: done.webViewLink }, { background: true });
     } catch (e) {
       if (e instanceof Expired || e instanceof TypeError) throw e;
       console.error('Upload failed', e);
@@ -108,6 +108,12 @@ async function uploadPending(root) {
     }
   }
   return failed;
+}
+
+// A file's contents, or null when it can't be had right now.
+export async function fetchFile(id) {
+  if (!navigator.onLine || !token()) return null;
+  try { return await (await call(`${API}/files/${encodeURIComponent(id)}?alt=media`)).blob(); } catch (e) { console.warn('Photo not loaded', e); return null; }
 }
 
 let again = false;

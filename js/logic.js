@@ -61,7 +61,7 @@ export function splitLines(text) {
 }
 
 /* ---------- markdown (small subset) ---------- */
-const INLINE = /\*\*(.+?)\*\*|==(.+?)==|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]+)|\*([^*\s][^*]*?)\*/g;
+const INLINE = /\*\*(.+?)\*\*|==(.+?)==|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>]+)|\*([^*\s][^*]*?)\*|!\[([^\]]*)\]\(photo:([\w-]+)\)|\[\[([^[\]\n]+)\]\]|(^|[\s(])#(\p{L}[\p{L}\p{N}_-]*)/gu;
 export function inline(text) {
   const out = [];
   let at = 0;
@@ -76,7 +76,13 @@ export function inline(text) {
       const url = m[6].replace(/[.,;:!?)]+$/, '');
       out.push({ t: 'a', href: url, kids: [{ t: 'text', v: url }] });
       at -= m[6].length - url.length;
-    } else out.push({ t: 'em', kids: inline(m[7]) });
+    } else if (m[7]) out.push({ t: 'em', kids: inline(m[7]) });
+    else if (m[9]) out.push({ t: 'img', id: m[9], alt: m[8], kids: [] });
+    else if (m[10]) out.push({ t: 'wiki', title: m[10].trim(), kids: [{ t: 'text', v: m[10].trim() }] });
+    else {
+      if (m[11]) out.push({ t: 'text', v: m[11] });
+      out.push({ t: 'tag', tag: m[12].toLowerCase(), kids: [{ t: 'text', v: `#${m[12]}` }] });
+    }
   }
   if (at < text.length) out.push({ t: 'text', v: text.slice(at) });
   return out;
@@ -102,6 +108,23 @@ export function blocks(src) {
   return out;
 }
 const plain = (kids) => kids.map((k) => (k.t === 'text' ? k.v : plain(k.kids))).join('');
+
+// Two titles are the same link target when these match.
+export const linkKey = (s) => s.trim().toLowerCase().replace(/\[/g, '(').replace(/\]/g, ')').replace(/\s+/g, ' ');
+// Every [[link]], #tag and photo in a text, ignoring code.
+export function refs(text) {
+  const links = new Set(), tags = new Set(), photos = new Set();
+  const walk = (kids) => kids.forEach((k) => {
+    if (k.t === 'wiki') links.add(linkKey(k.title));
+    else if (k.t === 'tag') tags.add(k.tag);
+    else if (k.t === 'img') photos.add(k.id);
+    else if (k.t !== 'code' && k.kids) walk(k.kids);
+  });
+  blocks(text || '').forEach((b) => b.kids && walk(b.kids));
+  return { links: [...links], tags: [...tags], photos: [...photos] };
+}
+// The words alone, for lists and previews.
+export const plainText = (text) => blocks(text || '').map((b) => (b.kids ? plain(b.kids) : b.v || '')).join(' ').replace(/\s+/g, ' ').trim();
 
 // Progressive summarization: layer "bold" keeps bold + highlighted passages, "highlight" only highlights.
 export function distill(body, layer) {

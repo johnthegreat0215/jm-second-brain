@@ -47,21 +47,23 @@ export function icon(name) {
   return svg;
 }
 
-const spans = (kids) => kids.map((k) => {
+// `to` says what links, tags and photos turn into.
+const spans = (kids, to) => kids.map((k) => {
   if (k.t === 'text') return k.v;
-  if (k.t === 'a') return h('a', { href: k.href, target: '_blank', rel: 'noopener noreferrer' }, spans(k.kids));
-  return h(k.t, null, spans(k.kids));
+  if (k.t === 'a') return h('a', { href: k.href, target: '_blank', rel: 'noopener noreferrer' }, spans(k.kids, to));
+  if (k.t === 'wiki' || k.t === 'tag' || k.t === 'img') return to[k.t](k);
+  return h(k.t, null, spans(k.kids, to));
 });
-export function markdown(src, onCheck) {
+export function markdown(src, onCheck, to) {
   const root = h('div', { class: 'prose' });
   for (const b of blocks(src)) {
     if (b.t === 'gap') root.append(h('div', { class: 'gap' }));
     else if (b.t === 'pre') root.append(h('pre', null, b.v));
-    else if (b.t === 'h') root.append(h(`h${b.level + 1}`, null, spans(b.kids)));
-    else if (b.t === 'check') root.append(h('label', { class: 'li' }, h('input', { type: 'checkbox', checked: b.on, onchange: () => onCheck(b.line) }), h('span', null, spans(b.kids))));
-    else if (b.t === 'li' || b.t === 'ol') root.append(h('div', { class: 'li' }, h('span', { class: 'bullet' }, b.t === 'ol' ? `${b.n}.` : '•'), h('span', null, spans(b.kids))));
-    else if (b.t === 'quote') root.append(h('blockquote', null, spans(b.kids)));
-    else root.append(h('p', null, spans(b.kids)));
+    else if (b.t === 'h') root.append(h(`h${b.level + 1}`, null, spans(b.kids, to)));
+    else if (b.t === 'check') root.append(h('label', { class: 'li' }, h('input', { type: 'checkbox', checked: b.on, onchange: () => onCheck(b.line) }), h('span', null, spans(b.kids, to))));
+    else if (b.t === 'li' || b.t === 'ol') root.append(h('div', { class: 'li' }, h('span', { class: 'bullet' }, b.t === 'ol' ? `${b.n}.` : '•'), h('span', null, spans(b.kids, to))));
+    else if (b.t === 'quote') root.append(h('blockquote', null, spans(b.kids, to)));
+    else root.append(h('p', null, spans(b.kids, to)));
   }
   return root;
 }

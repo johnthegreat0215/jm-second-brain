@@ -51,6 +51,15 @@ Google sign-in lasts about an hour. After that the status reads "Tap to sync". Y
 
 Install first, then connect Drive inside the installed app. On iPhone, the installed app and Safari keep separate data.
 
+## Connected notes
+
+- **Links:** type `[[` in a note and pick a note, project, area or resource. The other end lists it under "Linked from". A name that doesn't exist yet becomes a new note when you tap it. Renaming something keeps its links working.
+- **Tags:** type `#word` in a note or a task. Search lists every tag.
+- **Photos:** use the Photo button, paste, or drop a picture. Large ones are made smaller. They are kept on the device and in your Drive folder.
+- **Reviews:** weekly, monthly and yearly. The monthly and yearly ones count what you did and start a note to reflect in.
+
+The code for this is in `js/brain.js`.
+
 ## Year planner
 
 Calendar opens to a wall planner based on the one in Beaverks. Pinch or scroll to zoom and move; tap a month's name to zoom to it.
