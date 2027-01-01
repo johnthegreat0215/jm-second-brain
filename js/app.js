@@ -5,6 +5,7 @@ import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents,
 import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename, suggest, savePhotos, photo, period } from './brain.js';
 import { openScanner } from './scan.js';
 import { UNITS, cleanRepeat, firstDue, readTask, repeatLabel, tickEdits } from './when.js';
+import { answer, daily, onThisDay, waitLabel, waits } from './resurface.js';
 import { JOURNAL, TEMPLATES, fill } from './templates.js';
 import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill, plainText, refs } from './logic.js';
 
@@ -421,8 +422,7 @@ function todayView() {
   const habits = store.all('habit').filter((x) => x.days.includes(new Date().getDay())).sort((a, b) => a.createdAt - b.createdAt);
   const waiting = inbox().length;
   const projects = containers('projects').sort((a, b) => (a.due || '9').localeCompare(b.due || '9') || byNew(a, b));
-  const gems = store.all('note').filter((n) => !n.archived && (n.summary || distill(n.body, 'highlight').length)).sort((a, b) => a.id.localeCompare(b.id));
-  const gem = gems[Math.floor(parseDay(day) / 864e5) % gems.length];
+  const back = daily(livingNotes(), store.get, day), past = onThisDay(livingNotes(), day).reduce((n, x) => n + x.notes.length, 0);
   const dump = h('textarea', { rows: 2, placeholder: 'Dump an idea. Sort it later.', 'aria-label': 'Dump an idea', data: { key: 'dump', draft: '1' } });
   const saveDump = () => {
     const text = dump.value.trim();
@@ -451,7 +451,10 @@ function todayView() {
           return h('li', { class: 'row habit' }, habitDay(x, day, done, ''), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title), h('span', { class: 'meta' }, n ? `${n} in a row` : 'Start today')));
         })) : empty('No habits today.', btn('New habit', () => editHabit(), 'small', 'plus')), h('a', { href: '#/habits' }, 'Week view')),
         section('Inbox', waiting ? h('a', { class: 'btn wide', href: '#/inbox' }, `Sort ${count(waiting, 'idea')}`) : empty('All sorted.')),
-        gem && section('Worth rereading', h('a', { class: 'gem', href: `#/note/${gem.id}` }, h('mark', null, gem.summary || distill(gem.body, 'highlight')[0]), h('span', { class: 'meta' }, noteName(gem)))))),
+        section('Worth rereading', [
+          back.left.length > 0 && h('a', { class: 'gem', href: '#/resurface' }, h('mark', null, back.left[0].text), h('span', { class: 'meta' }, back.done.length ? `${back.left.length} left today` : back.left.length > 1 ? `Reread ${back.left.length} highlights` : 'Reread')),
+          !back.left.length && empty(back.done.length ? 'Done for today. More tomorrow.' : 'Highlight the best lines in your notes. They come back here from the next day.'),
+          past > 0 && h('div', { class: 'chips' }, h('a', { class: 'btn small', href: '#/resurface' }, icon('journal'), `${count(past, 'note')} from this day`))]))),
   ];
 }
 
@@ -582,6 +585,28 @@ function openJournal(day) {
     noteMode = { id, read: false, layer: 'all' };
   }
   go(`#/note/${id}`);
+}
+const livingNotes = () => store.all('note').filter((n) => !n.archived && !home(n)?.archived);
+function resurfaceView() {
+  const day = today(), notes = livingNotes(), { done, left } = daily(notes, store.get, day), past = onThisDay(notes, day), card = left[0], total = done.length + left.length;
+  const reply = (choice) => () => {
+    const was = store.get(card.id);
+    store.writeAll([{ id: card.id, kind: 'recall', now: { createdAt: Date.now(), ...answer(card, was, choice, day) } }]);
+    const undo = { label: 'Undo', run: () => store.writeAll([{ id: card.id, kind: 'recall', now: was }]) };
+    toast(choice === 'off' ? 'It won’t come back. The note is unchanged.' : `Back in ${waitLabel(waits(was)[choice])}`, undo);
+    main.querySelector('[data-key=later]')?.focus({ preventScroll: true });
+  };
+  const n = card && store.get(card.noteId), c = n && home(n), wait = card && waits(store.get(card.id));
+  return [h('div', { class: 'crumb' }, h('a', { href: '#/today' }, icon('back'), 'Today')), head('Worth rereading'),
+    total > 0 && h('div', { class: 'recallbar' }, h('progress', { class: 'green', max: total, value: done.length, 'aria-label': 'Reread today' }), h('span', { class: 'meta', role: 'status' }, left.length ? `${done.length + 1} of ${total}` : `${total} of ${total}`)),
+    card && h('article', { class: 'recall' }, h('p', null, h('mark', null, card.text)),
+      h('a', { class: 'meta', href: `#/note/${n.id}` }, h('span', null, c ? swatch(c.type) : icon('note'), noteName(n))),
+      h('div', { class: 'recallbtns' },
+        h('button', { type: 'button', class: 'btn', data: { key: 'soon' }, onclick: reply('soon') }, h('span', null, 'Show sooner', h('small', null, waitLabel(wait.soon)))),
+        h('button', { type: 'button', class: 'btn primary', data: { key: 'later' }, onclick: reply('later') }, h('span', null, 'Got it', h('small', null, waitLabel(wait.later))))),
+      h('button', { type: 'button', class: 'textbtn', onclick: reply('off') }, 'Don’t show this again')),
+    !card && empty(done.length ? 'Done for today. More tomorrow.' : 'Nothing to reread yet. In a note, highlight the lines worth keeping, or sum it up in your own words. They come back from the next day, less often each time.'),
+    past.map((x) => section(x.label, noteList(x.notes, { showHome: true }), h('span', { class: 'meta' }, longDate(x.day))))];
 }
 function journalView() {
   const list = store.all('note').filter((n) => n.journal && !n.archived).sort((a, b) => b.journal.localeCompare(a.journal)), months = new Map();
@@ -953,7 +978,7 @@ function settingsView() {
 const missing = () => [head('Not here'), empty('This was deleted or moved.', h('a', { class: 'btn', href: '#/today' }, 'Go to Today'))];
 
 /* ---------- navigation ---------- */
-const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, journal: journalView, review: reviewView, settings: settingsView };
+const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, tag: tagView, journal: journalView, resurface: resurfaceView, review: reviewView, settings: settingsView };
 const route = () => { const [, name, arg] = location.hash.split('/'); return VIEWS[name] ? { name, arg } : { name: 'today' }; };
 function syncTap() {
   const s = drive.status().code;
@@ -964,7 +989,7 @@ function syncTap() {
 }
 function renderNav() {
   const r = route(), n = inbox().length;
-  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : r.name === 'journal' ? 'today' : r.name;
+  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name === 'tag' ? 'search' : ['journal', 'resurface'].includes(r.name) ? 'today' : r.name;
   const link = (name, label, ic, badge) => h('a', { href: `#/${name}`, 'aria-current': where === name ? 'page' : null }, icon(ic), h('span', null, label), badge > 0 && h('span', { class: 'badge', 'aria-label': `${badge} to sort` }, String(badge)));
   const s = drive.status();
   const syncBtn = h('button', { type: 'button', class: `sync ${s.code}`, onclick: syncTap }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', null, s.text));

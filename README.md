@@ -51,6 +51,10 @@ Google sign-in lasts about an hour. After that the status reads "Tap to sync". Y
 
 Install first, then connect Drive inside the installed app. On iPhone, the installed app and Safari keep separate data.
 
+## Worth rereading
+
+Today offers up to five highlights or summaries from your notes. **Got it** brings one back after 7 days, then 16, 35, 80, 180 and 365. **Show sooner** brings it back in 3 days and starts over. The page also shows notes from this day a month, six months and whole years ago. The rules are in `js/resurface.js`.
+
 ## Everyday speed
 
 - **Dates in words:** "pay rent friday", "call Ana in 2 days", "gym every mon and wed", "send report on 15 march". They count at the start or end of a task, and the app shows what it understood before you add it. End with ` !` to put a task in the top three.

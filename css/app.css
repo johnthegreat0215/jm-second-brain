@@ -310,3 +310,8 @@ button.wiki { border: 0; padding: 0; background: none; color: var(--link); text-
 .starts { margin: 0 0 12px; } .starts[hidden] { display: none; } .starts .hint { margin: 0; }
 .stepedit [type=text] { font-size: 16px; font-weight: 400; }
 .v-tasks #main > .add, .v-tasks > .add { margin-top: 20px; }
+
+/* worth rereading */
+.recallbar { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; } .recallbar progress { flex: 1; max-width: 420px; height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--press); }
+.recall { display: grid; gap: 18px; justify-items: start; max-width: 640px; padding: 24px 20px 14px; border-radius: 16px; background: var(--card); } .recall p { margin: 0; font-size: 21px; line-height: 1.65; overflow-wrap: anywhere; } .recall > a .icon { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
+.recallbtns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: 100%; } .recallbtns .btn > span { display: grid; line-height: 1.3; } .recallbtns small { font-weight: 400; opacity: .8; }
