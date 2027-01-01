@@ -1,6 +1,6 @@
 # JM Second Brain
 
-Notes, tasks, daily tasks, habits and a calendar, organised with Tiago Forte's PARA and CODE methods. It is one web app that installs on iPhone, Android, Mac and Windows, and works offline.
+Notes, tasks, daily tasks, habits and a calendar (year, month and week views), organised with Tiago Forte's PARA and CODE methods. It is one web app that installs on iPhone, Android, Mac and Windows, and works offline.
 
 | Step | Where it happens |
 | --- | --- |

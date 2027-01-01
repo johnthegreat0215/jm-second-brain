@@ -1,5 +1,5 @@
 // Raise VERSION whenever any app file changes, so installed copies pick up the update.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = `second-brain-${VERSION}`;
 const SHELL = ['./', 'css/app.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js',
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];

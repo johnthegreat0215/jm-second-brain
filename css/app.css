@@ -242,3 +242,32 @@ details { margin-top: 24px; } summary { cursor: pointer; font-weight: 600; paddi
   .ev.done { text-decoration: line-through; color: var(--soft); }
   .more { display: block; font-size: 12px; color: var(--soft); padding-left: 6px; }
 }
+
+/* year at a glance */
+.v-calendar { --l1: color-mix(in srgb, var(--areas) 28%, var(--card)); --l2: color-mix(in srgb, var(--areas) 50%, var(--card)); --l3: color-mix(in srgb, var(--areas) 72%, var(--card)); }
+.ybar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 12px; }
+.year { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.ym { display: grid; align-content: start; gap: 5px; min-width: 0; padding: 7px 5px 8px; border: 0; border-radius: 10px; background: var(--card); text-align: left; }
+.ym:hover { box-shadow: inset 0 0 0 2px var(--line); }
+.yname { font-size: 13px; font-weight: 650; padding-left: 3px; }
+.current .yname { text-decoration: underline; text-decoration-color: var(--hl); text-decoration-thickness: 4px; text-underline-offset: 2px; text-decoration-skip-ink: none; }
+.ygrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; }
+.yd { position: relative; display: grid; place-items: center; aspect-ratio: 1; border-radius: 3px; font-size: 9px; line-height: 1; color: var(--soft); font-variant-numeric: tabular-nums; }
+.l1 { background: var(--l1); } .l2 { background: var(--l2); } .l3 { background: var(--l3); } .l4 { background: var(--areas); }
+.yd:is(.l1, .l2) { color: var(--ink); } .yd:is(.l3, .l4) { color: #fff; }
+.yd.due { box-shadow: inset 0 0 0 1.5px var(--resources); color: var(--ink); } .yd.goal { box-shadow: inset 0 0 0 2px var(--projects); color: var(--ink); }
+.yd:is(.due, .goal):is(.l3, .l4) { color: #fff; }
+.yd.now.l0 { background: var(--hl); color: var(--hl-ink); font-weight: 800; }
+.yd.now:not(.l0) { outline: 2.5px solid var(--hl); font-weight: 800; z-index: 1; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 13px; color: var(--soft); }
+.legend span { display: inline-flex; align-items: center; gap: 4px; }
+.legend i { width: 13px; height: 13px; border-radius: 3px; margin-right: 2px; } .k-due { box-shadow: inset 0 0 0 2px var(--resources); } .k-goal { box-shadow: inset 0 0 0 2px var(--projects); }
+@media (min-width: 700px) {
+  .year { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .ym { padding: 9px 10px 11px; } .yname { font-size: 15px; } .yd { font-size: 11px; aspect-ratio: 1.15; border-radius: 4px; }
+}
+@media (max-width: 699px) {
+  .v-calendar .head { gap: 8px 2px; margin-bottom: 12px; } .v-calendar .head .actions { display: contents; }
+  .v-calendar h1 { flex: 1; font-size: 24px; } .v-calendar .head .seg { width: 100%; }
+}
+@media (prefers-color-scheme: dark) { .yd:is(.l3, .l4), .yd:is(.due, .goal):is(.l3, .l4) { color: #06140e; } }
