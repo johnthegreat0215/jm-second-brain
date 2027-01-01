@@ -1,0 +1,76 @@
+/* The year planner. Board sizes are in board units (1 unit = 1px at 100%). */
+.full #side, .full #tabs { display: none; }
+body.full { padding-left: 0; overflow: hidden; }
+body.full main { max-width: none; padding: 0; }
+.planner { --m: #1f3a5f; --tint: 9%; --hol: #7a1f3d; --on-hol: #fff; position: fixed; inset: 0; z-index: 4; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ptop { display: flex; align-items: center; gap: 4px; padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); }
+.ptop h1 { font-size: 27px; font-variant-numeric: tabular-nums; } .pname { flex: 1; font-weight: 650; }
+.planner .iconbtn { color: var(--ink); } .planner button:disabled { opacity: .35; cursor: default; }
+.pbar { display: flex; align-items: center; gap: 8px; padding: 6px max(10px, env(safe-area-inset-left)) 8px; overflow-x: auto; scrollbar-width: none; }
+.pbar > * { flex: none; } .pbar .btn[aria-pressed=false] { background: none; color: var(--soft); } .pbar .btn[aria-pressed=true], .stack .btn[aria-pressed=true] { background: var(--press); border-color: var(--press); }
+.ptools { display: flex; gap: 2px; padding: 0 max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left)); }
+.ptools button { flex: 1 1 0; min-width: 0; max-width: 76px; min-height: 48px; padding: 0; border: 0; border-radius: 10px; background: none; display: grid; justify-items: center; align-content: center; gap: 1px; font-size: 12px; line-height: 1.25; font-weight: 600; }
+.ptools [aria-pressed=true] { background: var(--hl); color: var(--hl-ink); } .ptools i { width: 1px; background: var(--line); margin: 8px 3px; }
+.yearview { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--press); cursor: grab; touch-action: none; } .yearview:active { cursor: grabbing; } .yearview.planning, .yearview.planning:active { cursor: crosshair; }
+.yearboard { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--card); box-shadow: 0 0 0 3px var(--line); border-radius: 18px; }
+.yearboard button { border: 0; background: none; padding: 0; cursor: inherit; }
+
+.yearhead { position: absolute; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 60px; }
+.bigyear strong { display: block; font-size: 270px; line-height: .95; font-weight: 750; letter-spacing: -.05em; font-variant-numeric: tabular-nums; } .bigyear p { margin: 18px 0 0 12px; font-size: 24px; line-height: 1.35; color: var(--soft); }
+.ylines { position: relative; margin: 0; display: grid; grid-template-rows: 56px repeat(8, 1fr); } .ylines h2 { font-size: 38px; }
+.yearboard .cover { position: absolute; inset: 0; border-radius: 10px; cursor: pointer; }
+.ylines > div { border-bottom: 2px solid var(--line); display: flex; align-items: center; gap: 12px; min-width: 0; font-size: 22px; font-weight: 550; pointer-events: none; } .ylines > div > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ylines > div > :is(i, button) { flex: none; margin-left: 4px; width: 26px; height: 26px; border-radius: 6px; box-shadow: inset 0 0 0 2px var(--soft); } .yearboard .ylines > div > button { position: relative; pointer-events: auto; display: grid; place-items: center; cursor: pointer; }
+.yearboard .ylines [aria-checked=true] { background: var(--areas); color: #fff; box-shadow: none; } .ylines .icon { width: 20px; height: 20px; stroke-width: 3; } .struck span { color: var(--soft); text-decoration: line-through; text-decoration-thickness: 2px; }
+
+.yrow { position: absolute; display: flex; contain: layout style paint; }
+.yearboard .mon { flex: none; margin-right: 6px; background: var(--m); color: #fff; border-radius: 10px; font-weight: 700; font-size: 50px; line-height: 1; text-transform: uppercase; text-align: center; cursor: pointer; }
+.yearboard .cell { position: relative; flex: none; height: 100%; padding: 4px 5px; text-align: left; border: solid color-mix(in srgb, var(--m) 22%, var(--line)); border-width: 1.5px 0 1.5px 1.5px; background: var(--card); display: grid; grid-template-rows: 27px 27px minmax(0, 1fr); align-content: start; overflow: hidden; }
+.yearboard .cell.end { background: color-mix(in srgb, var(--m) var(--tint), var(--card)); } .none { flex: none; } .yearboard :is(.cell, .mon, .mnotes, .bar, .sticky, .cover):focus-visible { outline: 5px solid var(--link); outline-offset: -5px; }
+.date { grid-row: 1; display: flex; align-items: center; justify-content: space-between; } .date b { font-size: 23px; line-height: 1; font-variant-numeric: tabular-nums; min-width: 27px; } .date small { font-size: 14px; font-weight: 600; color: var(--soft); }
+.cell.now { box-shadow: inset 0 0 0 5px var(--projects); } .cell.now .date b { background: var(--projects); color: #fff; border-radius: 8px; padding: 2px 5px; text-align: center; }
+.hol { grid-row: 2; border-radius: 5px; padding: 1px 4px; font-size: 10.5px; line-height: 12px; font-weight: 650; overflow: hidden; display: flex; align-items: center; }
+.hol.regular { background: var(--hol); color: var(--on-hol); } .hol.special { box-shadow: inset 0 0 0 2px var(--hol); } .hol.working { border: 1.5px dashed var(--soft); }
+.pins { grid-row: 3; display: grid; grid-auto-rows: 19px; gap: 1px; margin-top: 2px; overflow: hidden; align-content: start; } .pin { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 12px; line-height: 1; font-weight: 550; } .pin > span { overflow: hidden; white-space: nowrap; line-height: 1.4; }
+.pin i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--resources); } .pin-deadline i { border-radius: 2px; background: var(--projects); } .pin.done { color: var(--soft); text-decoration: line-through; } .pin.done i { background: var(--archive); } .pmore { font-size: 12px; font-weight: 650; color: var(--soft); }
+.yearboard .mnotes { position: absolute; top: 0; bottom: 0; text-align: left; border: 1.5px solid color-mix(in srgb, var(--m) 22%, var(--line)); border-radius: 10px; padding: 8px 12px; font-size: 15px; font-weight: 600; color: var(--soft); background: var(--card); display: block; overflow: hidden; cursor: pointer; } .mnotes p { font-size: 16px; line-height: 1.35; font-weight: 500; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; } .mnotes > span { position: absolute; top: 8px; }
+
+.c-blue { --e: #2f5d9b; } .c-teal { --e: #1c6f70; } .c-green { --e: #3c6e40; } .c-gold { --e: #85600f; } .c-red { --e: #9c3d38; } .c-slate { --e: #566478; }
+.swatch[class*=c-], .swatches [class^=c-], .ev.event { background: var(--e); }
+.yearboard .bar { position: absolute; height: 19px; background: var(--e); color: #fff; padding: 0 6px; font-size: 12px; line-height: 19px; font-weight: 600; text-align: left; overflow: hidden; white-space: nowrap; cursor: pointer; } .bar.first { border-top-left-radius: 5px; border-bottom-left-radius: 5px; } .bar.last { border-top-right-radius: 5px; border-bottom-right-radius: 5px; }
+.shade { position: absolute; background: color-mix(in srgb, var(--e) 38%, transparent); box-shadow: inset 0 0 0 5px var(--e); border-radius: 8px; pointer-events: none; }
+
+.inks { position: absolute; inset: 0; pointer-events: none; overflow: hidden; } .inks path { fill: none; stroke: var(--k); stroke-linecap: round; stroke-linejoin: round; }
+.k-ink { --k: var(--ink); } .k-blue { --k: #2a63c0; } .k-red { --k: #c0352b; } .k-green { --k: #2c7a4b; } .k-orange { --k: #c9620c; }
+.pens { position: absolute; left: 50%; top: 10px; translate: -50% 0; background: var(--card); border-radius: 28px; padding: 6px 10px; box-shadow: 0 0 0 1px var(--line), 0 4px 14px rgb(20 35 59 / .22); } .pens .swatches { flex-wrap: nowrap; gap: 8px; } .pens button { background: var(--k); }
+.yearboard .sticky { position: absolute; padding: 10px 12px; background: var(--n); color: #14233b; border-radius: 4px 4px 14px 4px; box-shadow: 0 1px 2px rgb(20 35 59 / .25), 0 4px 10px rgb(20 35 59 / .18); text-align: left; font-size: 17px; line-height: 1.3; font-weight: 550; overflow: hidden; display: flex; align-items: flex-start; cursor: pointer; } .sticky > span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; } .sticky.up { box-shadow: 0 10px 26px rgb(20 35 59 / .4); }
+.grip { position: absolute; right: 0; bottom: 0; width: 34px; height: 34px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 62%, rgb(20 35 59 / .32) 62% 68%, transparent 68% 76%, rgb(20 35 59 / .32) 76% 82%, transparent 82%); }
+.n-yellow { --n: #f7e7a6; } .n-sky { --n: #cfe0f5; } .n-mint { --n: #cfe6d5; } .n-rose { --n: #f3d3d0; } .swatches [class^=n-] { background: var(--n); }
+.zoomer { position: absolute; left: calc(12px + env(safe-area-inset-left)); bottom: calc(14px + env(safe-area-inset-bottom)); background: var(--card); border-radius: 12px; box-shadow: 0 0 0 1px var(--line), 0 4px 14px rgb(20 35 59 / .22); display: flex; align-items: center; cursor: default; } .zoomer small { text-align: center; width: 48px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--soft); }
+
+/* what is too small to read is left out */
+[data-lod=far] :is(.date, .bigyear p, .ylines h2, .pmore, .mnotes > *, .hol span, .pin > span), [data-lod=mid] :is(.date small, .hol span, .pin > span, .mnotes > *, .pmore), :is([data-lod=far], [data-lod=mid]) .bar span, [data-lod=far] .sticky span { visibility: hidden; }
+[data-lod=far] .mon { font-size: 56px; letter-spacing: -.04em; } [data-lod=far] .cell.now { background: var(--projects); } [data-lod=mid] .date b { font-size: 32px; } [data-lod=mid] .date { overflow: visible; }
+:is([data-lod=far], [data-lod=mid]) .pin { border-radius: 4px; background: var(--resources); } :is([data-lod=far], [data-lod=mid]) .pin-deadline { background: var(--projects); } :is([data-lod=far], [data-lod=mid]) .pin.done { background: var(--archive); } :is([data-lod=far], [data-lod=mid]) .pin i { display: none; }
+[data-lod=far] .bar, [data-lod=far] .ylines > div > button { pointer-events: none !important; }
+@media (pointer: coarse) { [data-lod=mid] .bar { pointer-events: none; } }
+
+/* shared by the planner's forms */
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; padding: 3px; } .swatches button { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(20 35 59 / .25); } .swatches [aria-pressed=true] { outline: 3px solid var(--ink); outline-offset: 2px; }
+.pens .swatches button { width: 34px; height: 34px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 100%; } .stack > :is(.two, .ylist, .list, .stack, .add, .offday) { width: 100%; }
+.ylist { display: grid; gap: 8px; } .ylist li { display: flex; align-items: center; gap: 10px; } .ylist input:disabled { opacity: .45; } .ylist input:checked + input { color: var(--soft); text-decoration: line-through; }
+.offday { --hol: #7a1f3d; --on-hol: #fff; display: grid; padding: 10px 14px; border-radius: 10px; } .offday.regular { background: var(--hol); color: var(--on-hol); } .offday.special { box-shadow: inset 0 0 0 2px var(--hol); } .offday.working { border: 1.5px dashed var(--soft); }
+.ev.event { color: transparent; } .ev.holiday { border-radius: 2px; background: #b04a72; }
+@media (min-width: 700px) { .ev.event { background: var(--e); color: #fff; } .ev.holiday { background: none; color: var(--late); font-weight: 600; padding: 0 2px; } }
+
+@media (min-width: 900px) and (min-height: 501px) {
+  .planner { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto minmax(0, 1fr); } .ptop, .yearview { grid-column: 1 / -1; } .ptools button { flex: 0 0 64px; } .ptools { align-items: center; padding-top: 4px; }
+  .ptop { padding: 10px 14px 0; } .pbar { padding-left: 14px; }
+}
+@media (max-height: 500px) { .ptools button { max-width: none; min-height: 38px; display: flex; align-items: center; justify-content: center; gap: 6px; } .pname { font-size: 14px; } .ptop h1 { font-size: 20px; } .ptop .iconbtn { height: 36px; } }
+@media (prefers-color-scheme: dark) {
+  .planner { --m: #2f4d78; --tint: 34%; --hol: #ffb3c8; --on-hol: #3b0a1c; } .offday { --hol: #ffb3c8; --on-hol: #3b0a1c; }
+  .yearboard .bar { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .28); }
+  .k-blue { --k: #7fb0ff; } .k-red { --k: #ff8d82; } .k-green { --k: #74d3a0; } .k-orange { --k: #ffa95c; }
+}

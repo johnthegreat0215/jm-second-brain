@@ -70,6 +70,14 @@ export function patch(id, changes, { quiet = false } = {}) {
   save([{ ...old, ...changes, updatedAt: Math.max(Date.now(), old.updatedAt + 1) }]);
   emit(quiet ? 'quiet' : 'local', [id]);
 }
+// Saves several whole records at once, under ids the caller chose. No `now` means delete.
+export function writeAll(changes) {
+  save(changes.map(({ id, kind, now }) => {
+    const updatedAt = Math.max(Date.now(), (items.get(id)?.updatedAt ?? 0) + 1);
+    return now ? { ...now, id, kind, updatedAt } : { id, kind, deleted: true, updatedAt };
+  }));
+  emit('local', changes.map((c) => c.id));
+}
 // Deletes leave a marker so the deletion reaches other devices. Returns an undo function.
 export function remove(id) {
   const old = items.get(id);

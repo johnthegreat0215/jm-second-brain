@@ -51,6 +51,15 @@ Google sign-in lasts about an hour. After that the status reads "Tap to sync". Y
 
 Install first, then connect Drive inside the installed app. On iPhone, the installed app and Safari keep separate data.
 
+## Year planner
+
+Calendar opens to a wall planner based on the one in Beaverks. Pinch or scroll to zoom and move; tap a month's name to zoom to it.
+
+- **Plan:** drag across days to add an event. Move: drag an event (on a phone, press and hold it first).
+- **Draw, Note, Erase:** pens, sticky notes you can drag and resize, and an eraser that leaves events alone.
+- **Undo:** the buttons, Cmd/Ctrl+Z, or while drawing, a two-finger tap (three fingers to redo).
+- **Holidays** are Philippine ones, kept by year in `js/planner/holidays.js`. Add a year there once it is proclaimed.
+
 ## Good to know
 
 - If the same note is edited on two devices before they sync, both versions are kept.

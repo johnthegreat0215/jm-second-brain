@@ -1,7 +1,8 @@
 // Raise VERSION whenever any app file changes, so installed copies pick up the update.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = `second-brain-${VERSION}`;
-const SHELL = ['./', 'css/app.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js',
+const SHELL = ['./', 'css/app.css', 'css/planner.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js', 'js/planner.js',
+  ...['board', 'days', 'grid', 'history', 'holidays', 'ink', 'plans'].map((n) => `js/planner/${n}.js`),
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

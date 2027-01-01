@@ -1,6 +1,7 @@
 import * as store from './store.js';
 import * as drive from './drive.js';
 import { h, icon, markdown, toast, sheet } from './dom.js';
+import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents } from './planner.js';
 import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill } from './logic.js';
 
 const TYPES = {
@@ -339,6 +340,7 @@ function todayView() {
     h('form', { class: 'dump', onsubmit: (e) => { e.preventDefault(); saveDump(); } }, dump, h('button', { class: 'btn ink' }, 'Save')),
     h('div', { class: 'cols' },
       h('div', null,
+        eventFinder()(day).length > 0 && section('Happening today', h('ul', { class: 'list' }, eventFinder()(day).map((t) => eventRow(t)))),
         section('Every day', [dailyList(day), addDaily('adddaily')]),
         section('To do today', [
           due.length + finished.length ? taskList([...due, ...finished]) : empty('Nothing due today.'),
@@ -522,10 +524,11 @@ function tasksView() {
     done.length > 0 && h('details', { data: { key: 'done' } }, h('summary', null, `Done (${done.length})`), taskList(done.slice(0, 50)))];
 }
 
-function habitsView() {
+function habitsView(arg) {
+  if (arg === 'year') return habitYearView();
   const day = today(), week = Array.from({ length: 7 }, (_, i) => addDays(day, i - 6));
   const list = store.all('habit').sort((a, b) => a.createdAt - b.createdAt);
-  return [head('Habits', btn('New habit', () => editHabit(), 'primary', 'plus')),
+  return [head('Habits', h('a', { class: 'btn', href: '#/habits/year' }, 'Year'), btn('New habit', () => editHabit(), 'primary', 'plus')),
     list.length ? h('ul', { class: 'list cards' }, list.map((x) => {
       const done = doneDates(x.id), n = streak(x.days, done, day);
       const since = Math.max(0, Math.round((parseDay(day) - parseDay(dayKey(new Date(x.createdAt)))) / 864e5));
@@ -544,29 +547,28 @@ const mondayOf = (key) => addDays(key, -((parseDay(key).getDay() + 6) % 7));
 function habitsOn(day) {
   return store.all('habit').filter((x) => x.days.includes(parseDay(day).getDay()) && dayKey(new Date(x.createdAt)) <= day).sort((a, b) => a.createdAt - b.createdAt);
 }
-const setCalMode = (mode) => { cal.mode = mode; cal.at = cal.day; store.setSetting('calMode', mode); render(); };
+const calMode = () => cal.mode || store.setting('calView') || 'year';
+const setCalMode = (mode) => { cal.mode = mode; if (cal.day) cal.at = cal.day; store.setSetting('calView', mode); render(); };
 const calModes = () => h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'View'), [['year', 'Year'], ['month', 'Month'], ['week', 'Week']].map(([v, label]) =>
-  h('label', null, h('input', { type: 'radio', name: 'calmode', checked: cal.mode === v, data: { key: `mode${v}` }, onchange: () => setCalMode(v) }), h('span', null, label))));
+  h('label', null, h('input', { type: 'radio', name: 'calmode', checked: calMode() === v, data: { key: `mode${v}` }, onchange: () => setCalMode(v) }), h('span', null, label))));
 
-// The whole year on one screen. Shade = share of that day's habits and daily tasks done.
-function yearView() {
-  const now = today(), year = Number(cal.at.slice(0, 4));
+// A year of habits on one screen, opened from Habits. Shade = share of that day's habits and daily tasks done.
+function habitYearView() {
+  const now = today();
+  cal.day ||= now;
+  cal.at ||= now;
+  const year = Number(cal.at.slice(0, 4));
   const routines = [...store.all('habit'), ...store.all('daily')].sort(byTitle);
   const only = routines.find((x) => x.id === cal.only);
   const list = (only ? [only] : routines).map((x) => ({ id: x.id, days: x.days, from: dayKey(new Date(x.createdAt)) }));
   const checks = new Set(store.all('check').filter((c) => c.on).map((c) => `${c.habitId}:${c.date}`));
-  const due = new Map(), ends = new Map();
-  if (!only) {
-    activeTasks().forEach((t) => t.due && due.set(t.due, [...(due.get(t.due) || []), t.title]));
-    containers('projects').forEach((p) => p.due && ends.set(p.due, [...(ends.get(p.due) || []), p.title]));
-  }
   let doneDays = 0;
   const move = (n) => { const d = `${year + n}${cal.at.slice(4, 7)}-01`; cal.at = cal.day = d.slice(0, 4) === now.slice(0, 4) ? now : d; render(); };
-  const open = (d) => { cal.day = d; setCalMode('month'); };
+  const open = (d) => { cal.day = d; cal.mode = 'month'; cal.at = d; go('#/calendar'); };
   const month = (m) => {
     const first = dayKey(new Date(year, m, 1, 12)), name = parseDay(first).toLocaleDateString(undefined, { month: 'long' });
     const cells = Array.from({ length: (parseDay(first).getDay() + 6) % 7 }, () => h('span'));
-    let busy = 0, full = 0;
+    let full = 0;
     for (let d = first; Number(d.slice(5, 7)) === m + 1; d = addDays(d, 1)) {
       const wd = parseDay(d).getDay();
       let total = 0, did = 0;
@@ -577,34 +579,32 @@ function yearView() {
       }
       if (did) doneDays++;
       if (total && did === total) full++;
-      const tasks = due.get(d) || [], goals = ends.get(d) || [];
-      busy += tasks.length + goals.length;
-      const tip = [parseDay(d).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }), total && `${did} of ${total} done`, ...goals.map((g) => `Deadline: ${g}`), ...tasks].filter(Boolean).join('\n');
-      cells.push(h('span', { class: `yd l${did ? Math.max(1, Math.ceil((did / total) * 4)) : 0}${d === now ? ' now' : ''}${goals.length ? ' goal' : tasks.length ? ' due' : ''}`, title: tip, data: { day: d } }, String(Number(d.slice(8)))));
+      const tip = [parseDay(d).toLocaleDateString(undefined, { day: 'numeric', month: 'long' }), total && `${did} of ${total} done`].filter(Boolean).join('\n');
+      cells.push(h('span', { class: `yd l${did ? Math.max(1, Math.ceil((did / total) * 4)) : 0}${d === now ? ' now' : ''}`, title: tip, data: { day: d } }, String(Number(d.slice(8)))));
     }
-    return h('button', { type: 'button', class: `ym${first.slice(0, 7) === now.slice(0, 7) ? ' current' : ''}`, 'aria-label': `Open ${name} ${year}. ${only ? `${only.title} done on ${count(full, 'day')}` : `${busy} due, everything done on ${count(full, 'day')}`}`,
+    return h('button', { type: 'button', class: `ym${first.slice(0, 7) === now.slice(0, 7) ? ' current' : ''}`, 'aria-label': `Open ${name} ${year}. ${only ? only.title : 'Everything'} done on ${count(full, 'day')}`,
       data: { key: `y${first}` }, onclick: (e) => open(e.target.closest('[data-day]')?.dataset.day || (first.slice(0, 7) === now.slice(0, 7) ? now : first)) },
     h('span', { class: 'yname' }, name), h('span', { class: 'ygrid', 'aria-hidden': 'true' }, cells));
   };
   const months = Array.from({ length: 12 }, (_, m) => month(m));
   const swatches = (cls, label) => h('span', null, h('i', { class: cls }), label);
   return [
+    h('div', { class: 'crumb' }, h('a', { href: '#/habits' }, icon('back'), 'Habits')),
     head(String(year), iconBtn('Previous year', 'back', () => move(-1)), iconBtn('Next year', 'back', () => move(1), 'flip'),
-      btn('Today', () => { cal.day = cal.at = now; render(); }, 'small'), calModes()),
+      btn('Today', () => { cal.day = cal.at = now; render(); }, 'small')),
     routines.length > 0 && h('div', { class: 'ybar' }, h('select', { class: 'pick', 'aria-label': 'Show', data: { key: 'yonly' }, onchange: (e) => { cal.only = e.target.value; render(); } },
       h('option', { value: '', selected: !only }, 'Everything'), routines.map((x) => h('option', { value: x.id, selected: x === only }, x.title))),
     h('span', { class: 'hint' }, only ? `Done on ${count(doneDays, 'day')} in ${year}` : `Active on ${count(doneDays, 'day')} in ${year}`)),
     h('div', { class: 'year' }, months),
-    h('div', { class: 'legend' }, only ? swatches('l4', 'Done') : [h('span', null, h('i', { class: 'l1' }), h('i', { class: 'l2' }), h('i', { class: 'l3' }), h('i', { class: 'l4' }), 'Some to all done'), swatches('k-due', 'Task due'), swatches('k-goal', 'Project deadline')]),
+    h('div', { class: 'legend' }, only ? swatches('l4', 'Done') : [h('span', null, h('i', { class: 'l1' }), h('i', { class: 'l2' }), h('i', { class: 'l3' }), h('i', { class: 'l4' }), 'Some to all done')]),
   ];
 }
 function calendarView() {
   const now = today();
   cal.day ||= now;
   cal.at ||= now; // any day inside the year, month or week on screen
-  cal.mode ||= store.setting('calMode') || 'year';
-  if (cal.mode === 'year') return yearView();
-  const month = cal.mode === 'month', atDate = parseDay(cal.at);
+  const findEvents = eventFinder();
+  const month = calMode() === 'month', atDate = parseDay(cal.at);
   const first = month ? mondayOf(`${cal.at.slice(0, 7)}-01`) : mondayOf(cal.at);
   const lastOfMonth = dayKey(new Date(atDate.getFullYear(), atDate.getMonth() + 1, 0, 12));
   const end = month ? addDays(mondayOf(lastOfMonth), 6) : addDays(first, 6);
@@ -622,8 +622,9 @@ function calendarView() {
   const cell = (d) => {
     const tasks = (byDay.get(d) || []).sort((a, b) => !!a.done - !!b.done), ends = deadlines.filter((p) => p.due === d);
     const routine = [...habitsOn(d), ...dailies(d)], did = routine.filter((x) => checks.has(`${x.id}:${d}`)).length;
-    const room = month ? 3 : 12, chips = [...ends.map((p) => h('span', { class: 'ev deadline' }, p.title)), ...tasks.map((t) => h('span', { class: `ev${t.done ? ' done' : ''}` }, t.title))];
-    const label = [parseDay(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), tasks.length && count(tasks.length, 'task'), ends.length && count(ends.length, 'deadline'), routine.length && d <= now && `${did} of ${routine.length} daily tasks and habits done`].filter(Boolean).join(', ');
+    const off = holidayOn(d), evs = findEvents(d);
+    const room = month ? 3 : 12, chips = [off && h('span', { class: 'ev holiday' }, off.name), ...evs.map((t) => h('span', { class: `ev event c-${t.plan.color}` }, t.plan.title)), ...ends.map((p) => h('span', { class: 'ev deadline' }, p.title)), ...tasks.map((t) => h('span', { class: `ev${t.done ? ' done' : ''}` }, t.title))].filter(Boolean);
+    const label = [parseDay(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), off?.name, evs.length && count(evs.length, 'event'), tasks.length && count(tasks.length, 'task'), ends.length && count(ends.length, 'deadline'), routine.length && d <= now && `${did} of ${routine.length} daily tasks and habits done`].filter(Boolean).join(', ');
     return h('button', { type: 'button', class: `day${month && d.slice(0, 7) !== cal.at.slice(0, 7) ? ' out' : ''}${d === now ? ' now' : ''}`, 'aria-pressed': String(d === cal.day), 'aria-label': label, data: { key: `c${d}` }, onclick: () => pick(d) },
       h('span', { class: 'num' }, String(parseDay(d).getDate())),
       h('span', { class: 'evs' }, chips.slice(0, room), chips.length > room && h('span', { class: 'more' }, `+${chips.length - room} more`)),
@@ -636,12 +637,15 @@ function calendarView() {
     head(title, iconBtn(month ? 'Previous month' : 'Previous week', 'back', () => move(-1)), iconBtn(month ? 'Next month' : 'Next week', 'back', () => move(1), 'flip'),
       btn('Today', () => { cal.day = cal.at = today(); render(); }, 'small'),
       calModes()),
-    h('div', { class: `cal ${cal.mode}` }, [1, 2, 3, 4, 5, 6, 0].map((w) => h('span', { class: 'dow', 'aria-hidden': 'true' }, WEEKDAYS[w].slice(0, 3))), days.map(cell)),
+    h('div', { class: `cal ${calMode()}` }, [1, 2, 3, 4, 5, 6, 0].map((w) => h('span', { class: 'dow', 'aria-hidden': 'true' }, WEEKDAYS[w].slice(0, 3))), days.map(cell)),
     h('div', { class: 'cols' },
       section(parseDay(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), [
+        holidayOn(d) && h('p', { class: 'lead' }, holidayOn(d).name),
+        findEvents(d).length > 0 && h('ul', { class: 'list deadlines' }, findEvents(d).map((t) => eventRow(t))),
         ends.length > 0 && h('ul', { class: 'list deadlines' }, ends.map(containerRow)),
         tasks.length > 0 && taskList(tasks),
-        addForm(`addcal${d}`, 'Add a task on this day', (v) => store.add('task', { title: v, due: d, parentId: null, done: false }))]),
+        addForm(`addcal${d}`, 'Add a task on this day', (v) => store.add('task', { title: v, due: d, parentId: null, done: false })),
+        h('div', { class: 'chips' }, btn('Add an event', () => newEvent(d), 'small', 'plus'))]),
       d <= now && (dailies(d).length || habits.length) ? section('Daily tasks and habits', [dailyList(d),
         habits.length > 0 && h('ul', { class: 'list gaptop' }, habits.map((x) => h('li', { class: 'row habit' }, habitDay(x, d, doneDates(x.id), ''), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title)))))]) : ''),
   ];
@@ -659,7 +663,8 @@ function searchView() {
     const ns = store.all('note').filter((n) => match(n.title, n.summary, n.body, extra(n.id))).sort(byNew);
     const ds = store.all('daily').filter((d) => match(d.title));
     const ts = store.all('task').filter((t) => match(t.title, t.notes)).sort((a, b) => !!a.done - !!b.done || byNew(a, b));
-    const parts = [cs.length > 0 && section('Library', h('ul', { class: 'list' }, cs.map(containerRow))), ns.length > 0 && section('Notes', noteList(ns.slice(0, 100), { showHome: true })), ts.length > 0 && section('Tasks', taskList(ts.slice(0, 100))), ds.length > 0 && section('Every day', h('ul', { class: 'list' }, ds.map((d) => dailyRow(d, today()))))].filter(Boolean);
+    const es = searchEvents(match);
+    const parts = [es.length > 0 && section('Events', h('ul', { class: 'list' }, es.slice(0, 50).map((p) => eventRow({ plan: p, start: p.start, end: p.end })))), cs.length > 0 && section('Library', h('ul', { class: 'list' }, cs.map(containerRow))), ns.length > 0 && section('Notes', noteList(ns.slice(0, 100), { showHome: true })), ts.length > 0 && section('Tasks', taskList(ts.slice(0, 100))), ds.length > 0 && section('Every day', h('ul', { class: 'list' }, ds.map((d) => dailyRow(d, today()))))].filter(Boolean);
     results.replaceChildren(...(parts.length ? parts : [empty('No matches. Try fewer words.')]));
   };
   run();
@@ -748,6 +753,7 @@ function renderNav() {
     h('div', { class: 'sidefoot' }, syncBtn, h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings', title: 'Settings' }, icon('settings'))));
   document.getElementById('tabs').replaceChildren(link('today', 'Today', 'today'), link('calendar', 'Calendar', 'calendar'),
     h('button', { type: 'button', class: 'fab', 'aria-label': 'Quick capture', onclick: () => capture() }, icon('plus')), link('library', 'Library', 'library'), link('habits', 'Habits', 'habits'));
+  if (planner) return;
   const top = main.querySelector('.topbar');
   const bar = h('div', { class: 'topbar' }, syncBtn.cloneNode(true), h('div', { class: 'actions' },
     h('a', { class: 'iconbtn', href: '#/inbox', 'aria-label': `Inbox, ${n} to sort` }, icon('inbox'), n > 0 && h('span', { class: 'badge' }, String(n))),
@@ -759,10 +765,24 @@ function renderNav() {
   if (top) top.replaceWith(bar); else main.prepend(bar);
 }
 
-let shown = '', renderLater = false;
+let shown = '', renderLater = false, planner = null;
 function render() {
   renderLater = false;
-  const r = route(), key = `${r.name}/${r.arg || ''}`, moved = key !== shown;
+  const r = route(), wall = r.name === 'calendar' && calMode() === 'year', key = `${r.name}/${r.arg || ''}${wall ? 'year' : ''}`, moved = key !== shown;
+  document.body.classList.toggle('full', wall);
+  if (wall) { // the planner keeps its place and zoom, so it is updated rather than built again
+    shown = key;
+    main.className = 'v-planner';
+    if (planner) planner.update();
+    else {
+      planner = mountPlanner(main, { back: () => go('#/today'), modes: calModes, tasks: activeTasks, projects: () => containers('projects'), taskList, addForm });
+      document.title = 'Year planner · Second Brain';
+    }
+    renderNav();
+    return;
+  }
+  planner?.close();
+  planner = null;
   const focus = !moved && main.contains(document.activeElement) && document.activeElement.dataset.key;
   const drafts = moved ? [] : [...main.querySelectorAll('[data-draft]')].map((el) => [el.dataset.key, el.value]);
   const opened = moved ? [] : [...main.querySelectorAll('details[data-key][open]')].map((el) => el.dataset.key);
