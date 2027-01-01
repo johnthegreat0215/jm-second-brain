@@ -1,0 +1,781 @@
+import * as store from './store.js';
+import * as drive from './drive.js';
+import { h, icon, markdown, toast, sheet } from './dom.js';
+import { dayKey, parseDay, addDays, streak, safeUrl, driveType, splitIdea, splitLines, distill } from './logic.js';
+
+const TYPES = {
+  projects: { one: 'Project', many: 'Projects', hint: 'Has a goal and an end. This is what you are actively working on.', empty: 'A project is something you can finish: “Plan the trip”, “Launch the site”.' },
+  areas: { one: 'Area', many: 'Areas', hint: 'A responsibility you keep up over time, with no end date.', empty: 'An area is ongoing. Tap one to start, or name your own.' },
+  resources: { one: 'Resource', many: 'Resources', hint: 'A topic you are interested in or may need later.', empty: 'A resource is a topic worth collecting on: recipes, design ideas, research.' },
+};
+const STARTER_AREAS = ['Health', 'Finances', 'Work', 'Home', 'Family', 'Learning'];
+const WEEK = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+const main = document.getElementById('main');
+const today = () => dayKey();
+const go = (hash) => { location.hash = hash; };
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/* ---------- reading the data ---------- */
+const byNew = (a, b) => b.updatedAt - a.updatedAt;
+const byTitle = (a, b) => a.title.localeCompare(b.title);
+const containers = (type) => store.all('container').filter((c) => !c.archived && (!type || c.type === type)).sort(byTitle);
+const home = (r) => (r.parentId && store.get(r.parentId)) || null; // a deleted home sends things back to the inbox
+const inbox = () => store.all('note').filter((n) => !n.archived && !home(n)).sort((a, b) => b.createdAt - a.createdAt);
+const notesIn = (id) => store.all('note').filter((n) => n.parentId === id && !n.archived).sort((a, b) => !!b.pinned - !!a.pinned || byNew(a, b));
+const activeTasks = () => store.all('task').filter((t) => !home(t)?.archived);
+const openTasks = () => activeTasks().filter((t) => !t.done).sort((a, b) => (a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : a.createdAt - b.createdAt);
+const tasksIn = (id) => store.all('task').filter((t) => t.parentId === id).sort((a, b) => !!a.done - !!b.done || (a.due || '9').localeCompare(b.due || '9') || a.createdAt - b.createdAt);
+const attachments = (id) => [...store.all('link'), ...store.all('file')].filter((a) => a.ownerId === id).sort((a, b) => a.createdAt - b.createdAt);
+const doneDates = (habitId) => new Set(store.all('check').filter((c) => c.habitId === habitId && c.on).map((c) => c.date));
+const noteName = (n) => n.title || n.body?.trim().split('\n')[0].slice(0, 80) || 'Untitled note';
+
+function dueLabel(key) {
+  const diff = Math.round((parseDay(key) - parseDay(today())) / 864e5);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  if (diff === -1) return 'Yesterday';
+  const d = parseDay(key);
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(diff > 1 && diff < 7 ? { weekday: 'short' } : {}), ...(d.getFullYear() !== new Date().getFullYear() && Math.abs(diff) > 180 ? { year: 'numeric' } : {}) });
+}
+
+/* ---------- shared pieces ---------- */
+const head = (title, ...actions) => h('header', { class: 'head' }, h('h1', null, title), h('div', { class: 'actions' }, actions));
+const section = (title, body, aside) => h('section', null, h('div', { class: 'sechead' }, h('h2', null, title), aside), body);
+const empty = (text, ...more) => h('div', { class: 'empty' }, h('p', null, text), more);
+const btn = (label, onclick, cls = '', ic) => h('button', { type: 'button', class: `btn ${cls}`, onclick }, ic && icon(ic), label);
+const iconBtn = (label, ic, onclick, cls = '') => h('button', { type: 'button', class: `iconbtn ${cls}`, 'aria-label': label, title: label, onclick }, icon(ic));
+const swatch = (type) => h('span', { class: `swatch ${type}`, 'aria-hidden': 'true' });
+
+function homePicker(rec, { inboxLabel = 'Inbox', onpick, label = 'File in' } = {}) {
+  const current = home(rec);
+  const groups = Object.entries(TYPES).map(([type, t]) => {
+    const list = containers(type);
+    if (current?.archived && current.type === type) list.push(current);
+    return list.length && h('optgroup', { label: t.many }, list.map((c) => h('option', { value: c.id, selected: c.id === current?.id }, c.title)));
+  });
+  return h('select', { 'aria-label': label, class: 'pick', onchange: (e) => onpick(e.target.value) },
+    h('option', { value: '', selected: !current }, inboxLabel), groups,
+    h('optgroup', { label: 'New' }, Object.entries(TYPES).map(([type, t]) => h('option', { value: `new:${type}` }, `New ${t.one.toLowerCase()}…`))));
+}
+// Handles the "New project…" choices, then hands back an id (or null for none).
+function resolveHome(value, done) {
+  if (value.startsWith('new:')) editContainer(null, value.slice(4), (c) => done(c.id), () => render());
+  else done(value || null);
+}
+
+function addForm(key, placeholder, onadd) {
+  const input = h('input', { type: 'text', placeholder, 'aria-label': placeholder, maxlength: 500, autocomplete: 'off', enterkeyhint: 'done', data: { key, draft: '1' } });
+  return h('form', { class: 'add', onsubmit: (e) => {
+    e.preventDefault();
+    const v = input.value.trim();
+    if (!v) return;
+    input.value = '';
+    onadd(v);
+  } }, input, h('button', { class: 'iconbtn', 'aria-label': 'Add' }, icon('plus')));
+}
+
+function taskRow(t, { showHome = true } = {}) {
+  const c = home(t);
+  const late = !t.done && t.due && t.due < today();
+  return h('li', { class: `row task${t.done ? ' done' : ''}` },
+    h('input', { type: 'checkbox', checked: !!t.done, 'aria-label': `Done: ${t.title}`, data: { key: `t${t.id}` }, onchange: (e) => store.patch(t.id, { done: e.target.checked, doneAt: e.target.checked ? Date.now() : null }) }),
+    h('button', { type: 'button', class: 'rowmain', onclick: () => editTask(t) },
+      h('span', { class: 'rowtitle' }, t.title),
+      (t.due || (showHome && c)) && h('span', { class: 'meta' },
+        t.due && h('span', { class: late ? 'late' : '' }, dueLabel(t.due)),
+        showHome && c && h('span', null, swatch(c.type), c.title))));
+}
+const taskList = (list, opts) => h('ul', { class: 'list' }, list.map((t) => taskRow(t, opts)));
+
+function noteRow(n, { showHome = false } = {}) {
+  const c = home(n);
+  const text = n.summary || distill(n.body, 'highlight')[0] || (n.title ? n.body : '') || '';
+  return h('li', { class: 'row' }, h('a', { class: 'rowmain', href: `#/note/${n.id}` },
+    h('span', { class: 'rowtitle' }, n.pinned && icon('pin'), noteName(n)),
+    (text || (showHome && c)) && h('span', { class: 'meta' }, showHome && c && h('span', null, swatch(c.type), c.title), text && h('span', { class: 'clip' }, text.replace(/[*=#`>]/g, '').slice(0, 160)))));
+}
+const noteList = (list, opts) => h('ul', { class: 'list' }, list.map((n) => noteRow(n, opts)));
+
+/* ---------- dialogs ---------- */
+function capture({ text = '', mode = 'idea' } = {}) {
+  sheet('Quick capture', (close) => {
+    let due = null;
+    const area = h('textarea', { rows: 6, value: text, 'data-first': true, placeholder: 'What’s on your mind?', 'aria-label': 'Capture', oninput: () => sync() });
+    const split = h('input', { type: 'checkbox' });
+    const splitRow = h('label', { class: 'check' }, split, h('span'));
+    const radio = (v, label) => h('label', null, h('input', { type: 'radio', name: 'mode', value: v, checked: mode === v, onchange: () => { mode = v; sync(); } }), h('span', null, label));
+    const day = (v, label) => h('label', null, h('input', { type: 'radio', name: 'due', checked: due === v, onchange: () => { due = v; } }), h('span', null, label));
+    const days = h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'When'), day(null, 'No date'), day(today(), 'Today'), day(addDays(today(), 1), 'Tomorrow'));
+    const sync = () => {
+      const n = splitLines(area.value).length;
+      splitRow.hidden = n < 2;
+      splitRow.lastChild.textContent = `Save as ${n} separate ${mode === 'task' ? 'tasks' : 'ideas'}`;
+      days.hidden = mode !== 'task';
+    };
+    sync();
+    const save = () => {
+      const raw = area.value.trim();
+      if (!raw) { area.focus(); return; }
+      const parts = split.checked && !splitRow.hidden ? splitLines(raw) : [raw];
+      parts.forEach((p) => (mode === 'task' ? addTaskText(p, due) : addIdea(p)));
+      close();
+      toast(mode === 'task' ? `${count(parts.length, 'task')} added` : `Saved to Inbox`);
+    };
+    area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save(); });
+    return h('div', { class: 'stack' }, area,
+      h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'Save as'), radio('idea', 'Idea'), radio('task', 'Task')),
+      days, splitRow, btn('Save', save, 'primary wide'));
+  });
+}
+function addIdea(text, parentId = null) {
+  const url = safeUrl(text);
+  if (url) { // a bare link becomes a note with the link attached
+    const n = store.add('note', { title: driveType(url) || new URL(url).hostname.replace(/^www\./, ''), body: '', parentId });
+    store.add('link', { ownerId: n.id, url, title: '' });
+    return n;
+  }
+  return store.add('note', { ...splitIdea(text), parentId });
+}
+function addTaskText(text, due = null, parentId = null) {
+  const { title, body } = splitIdea(text);
+  return store.add('task', { title, notes: body, due, parentId, done: false });
+}
+
+function editTask(t) {
+  sheet('Task', (close) => {
+    const title = h('input', { type: 'text', value: t.title, maxlength: 500, required: true });
+    const due = h('input', { type: 'date', value: t.due || '' });
+    const notes = h('textarea', { rows: 4, value: t.notes || '' });
+    let parent = home(t)?.id || null;
+    const pick = homePicker(t, { inboxLabel: 'Nowhere yet', label: 'Belongs to', onpick: (v) => resolveHome(v, (id) => {
+      parent = id;
+      if (v.startsWith('new:')) { const c = store.get(id); pick.append(h('option', { value: id }, c.title)); pick.value = id; }
+    }) });
+    const setDue = (v) => () => { due.value = v; };
+    return h('form', { class: 'stack', onsubmit: (e) => {
+      e.preventDefault();
+      if (!title.value.trim()) return;
+      store.patch(t.id, { title: title.value.trim(), due: due.value || null, notes: notes.value, parentId: parent });
+      close();
+    } },
+    h('label', { class: 'field' }, 'Task', title),
+    h('label', { class: 'field' }, 'Due', due),
+    h('div', { class: 'chips' }, btn('Today', setDue(today()), 'small'), btn('Tomorrow', setDue(addDays(today(), 1)), 'small'), btn('Next week', setDue(addDays(today(), 7)), 'small'), btn('No date', setDue(''), 'small')),
+    h('label', { class: 'field' }, 'Belongs to', pick),
+    h('label', { class: 'field' }, 'Details', notes),
+    h('div', { class: 'foot' }, btn('Delete', () => { close(); removeWithUndo(t, 'Task deleted'); }, 'quiet', 'trash'), h('button', { class: 'btn primary' }, 'Save')));
+  });
+}
+function removeWithUndo(rec, text) {
+  const undo = store.remove(rec.id);
+  toast(text, { label: 'Undo', run: undo });
+}
+
+function editContainer(c, type = 'projects', done, cancelled) {
+  let saved = false;
+  sheet(c ? `Edit ${TYPES[c.type].one.toLowerCase()}` : `New ${TYPES[type].one.toLowerCase()}`, (close) => {
+    const title = h('input', { type: 'text', value: c?.title || '', maxlength: 200, required: true, 'data-first': !c });
+    const outcome = h('textarea', { rows: 2, value: c?.outcome || '' });
+    const due = h('input', { type: 'date', value: c?.due || '' });
+    const kind = h('select', { onchange: () => show() }, Object.entries(TYPES).map(([k, t]) => h('option', { value: k, selected: k === (c?.type || type) }, t.one)));
+    const hint = h('p', { class: 'hint' });
+    const dueField = h('label', { class: 'field' }, 'Finish by', due);
+    const outcomeLabel = h('span');
+    const show = () => {
+      hint.textContent = TYPES[kind.value].hint;
+      dueField.hidden = kind.value !== 'projects';
+      outcomeLabel.textContent = { projects: 'What does done look like?', areas: 'What standard do you want to keep?', resources: 'Why are you collecting this?' }[kind.value];
+    };
+    show();
+    return h('form', { class: 'stack', onsubmit: (e) => {
+      e.preventDefault();
+      if (!title.value.trim()) return;
+      const f = { title: title.value.trim(), outcome: outcome.value.trim(), type: kind.value, due: kind.value === 'projects' ? due.value || null : null };
+      saved = true;
+      if (c) store.patch(c.id, f); else c = store.add('container', f);
+      close();
+      done?.(c);
+    } },
+    h('label', { class: 'field' }, 'Name', title),
+    h('label', { class: 'field' }, 'Type', kind), hint,
+    h('label', { class: 'field' }, outcomeLabel, outcome), dueField,
+    h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn primary' }, 'Save')));
+  }, { onclose: () => { if (!saved) cancelled?.(); } });
+}
+
+function editHabit(hb) {
+  sheet(hb ? 'Edit habit' : 'New habit', (close) => {
+    const title = h('input', { type: 'text', value: hb?.title || '', maxlength: 120, required: true, placeholder: 'Read 10 pages', 'data-first': !hb });
+    const days = new Set(hb?.days || [0, 1, 2, 3, 4, 5, 6]);
+    const boxes = [1, 2, 3, 4, 5, 6, 0].map((d) => h('label', null, h('input', { type: 'checkbox', checked: days.has(d), 'aria-label': WEEKDAYS[d], onchange: (e) => { if (e.target.checked) days.add(d); else days.delete(d); } }), h('span', null, WEEK[d])));
+    const warn = h('p', { class: 'hint late', role: 'alert' });
+    return h('form', { class: 'stack', onsubmit: (e) => {
+      e.preventDefault();
+      if (!title.value.trim()) return;
+      if (!days.size) { warn.textContent = 'Pick at least one day.'; return; }
+      const f = { title: title.value.trim(), days: [...days].sort() };
+      if (hb) store.patch(hb.id, f); else store.add('habit', f);
+      close();
+    } },
+    h('label', { class: 'field' }, 'Habit', title),
+    h('fieldset', { class: 'seg days' }, h('legend', null, 'On these days'), boxes), warn,
+    h('div', { class: 'foot' }, hb ? btn('Delete', () => { close(); removeWithUndo(hb, 'Habit deleted'); }, 'quiet', 'trash') : h('span'), h('button', { class: 'btn primary' }, 'Save')));
+  });
+}
+
+/* ---------- daily tasks: same list every day, ticked per day ---------- */
+const dailies = (day) => store.all('daily').filter((d) => dayKey(new Date(d.createdAt)) <= day).sort((a, b) => a.createdAt - b.createdAt);
+function dailyRow(d, day) {
+  const done = doneDates(d.id).has(day);
+  return h('li', { class: `row task${done ? ' done' : ''}` },
+    h('input', { type: 'checkbox', checked: done, 'aria-label': `Done: ${d.title}`, data: { key: `d${d.id}${day}` }, onchange: (e) => store.setCheck(d.id, day, e.target.checked) }),
+    h('button', { type: 'button', class: 'rowmain', onclick: () => editDaily(d) }, h('span', { class: 'rowtitle' }, d.title)));
+}
+const dailyList = (day) => { const l = dailies(day); return l.length > 0 && h('ul', { class: 'list' }, l.map((d) => dailyRow(d, day))); };
+const addDaily = (key) => addForm(key, 'Add a task for every day', (v) => store.add('daily', { title: v }));
+function editDaily(d) {
+  sheet('Daily task', (close) => {
+    const title = h('input', { type: 'text', value: d.title, maxlength: 500, required: true });
+    return h('form', { class: 'stack', onsubmit: (e) => {
+      e.preventDefault();
+      if (!title.value.trim()) return;
+      store.patch(d.id, { title: title.value.trim() });
+      close();
+    } }, h('label', { class: 'field' }, 'Task', title), h('p', { class: 'hint' }, 'Comes back unticked every morning.'),
+    h('div', { class: 'foot' }, btn('Delete', () => { close(); removeWithUndo(d, 'Daily task deleted'); }, 'quiet', 'trash'), h('button', { class: 'btn primary' }, 'Save')));
+  });
+}
+
+/* ---------- links and files ---------- */
+function attachBar(ownerId) {
+  const list = attachments(ownerId);
+  const file = h('input', { type: 'file', multiple: true, class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: async (e) => {
+    for (const f of e.target.files) {
+      const id = crypto.randomUUID();
+      try { await store.putBlob(id, f); } catch { return; }
+      store.add('file', { id, ownerId, name: f.name, mime: f.type, size: f.size, pending: true });
+    }
+    if (drive.connected()) drive.syncSoon(300);
+  } });
+  return section('Links and files', [
+    list.length > 0 && h('ul', { class: 'list' }, list.map(attachRow)),
+    h('div', { class: 'chips' }, btn('Add Drive or web link', () => addLink(ownerId), 'small', 'link'), btn('Add file', () => file.click(), 'small', 'clip'), file),
+  ]);
+}
+function attachRow(a) {
+  const url = safeUrl(a.url);
+  const here = a.kind === 'file' && store.hasBlob(a.id);
+  const size = a.size >= 1e6 ? `${(a.size / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round((a.size || 0) / 1e3))} KB`;
+  const where = a.kind === 'link' ? driveType(url) || (url ? new URL(url).hostname : 'Broken link')
+    : a.pending ? (here ? (drive.connected() ? `${size}, waiting to upload` : `${size}, on this device only`) : `${size}, waiting on the device that added it`)
+      : `${size}, in Drive${here ? ' and on this device' : ''}`;
+  const name = a.kind === 'link' ? a.title || driveType(url) || url : a.name;
+  const inner = [h('span', { class: 'rowtitle' }, icon(a.kind === 'link' ? 'link' : 'file'), name), h('span', { class: 'meta' }, where)];
+  return h('li', { class: 'row' },
+    here ? h('button', { type: 'button', class: 'rowmain', onclick: () => openFile(a) }, inner)
+      : url ? h('a', { class: 'rowmain', href: url, target: '_blank', rel: 'noopener noreferrer' }, inner) : h('div', { class: 'rowmain' }, inner),
+    here && url && h('a', { class: 'iconbtn', href: url, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${name} in Drive`, title: 'Open in Drive' }, icon('link')),
+    iconBtn(`Remove ${name}`, 'close', () => removeWithUndo(a, a.driveId ? 'Removed here. The file is still in your Drive.' : 'Removed')));
+}
+async function openFile(a) {
+  // Only types that cannot run scripts open in a tab; the rest download.
+  const safe = /^(image\/(png|jpe?g|gif|webp|avif|heic)|application\/pdf|audio\/.+|video\/.+|text\/plain)$/.test(a.mime);
+  const tab = safe ? window.open('', '_blank') : null;
+  const url = URL.createObjectURL(await store.getBlob(a.id));
+  if (tab) tab.location = url;
+  else h('a', { href: url, download: a.name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+function addLink(ownerId) {
+  sheet('Add link', (close) => {
+    const url = h('input', { type: 'text', inputmode: 'url', required: true, placeholder: 'https://drive.google.com/…', autocapitalize: 'off', autocomplete: 'off', 'data-first': true });
+    const title = h('input', { type: 'text', maxlength: 200 });
+    const warn = h('p', { class: 'hint late', role: 'alert' });
+    return h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+      e.preventDefault();
+      const raw = url.value.trim();
+      const ok = safeUrl(raw) || (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(raw) && safeUrl(`https://${raw}`));
+      if (!ok) { warn.textContent = 'That is not a web address. Copy the link from Drive and paste it here.'; url.focus(); return; }
+      store.add('link', { ownerId, url: ok, title: title.value.trim() });
+      close();
+    } },
+    h('label', { class: 'field' }, 'Link', url), warn,
+    h('label', { class: 'field' }, 'Name (optional)', title),
+    h('p', { class: 'hint' }, 'In Google Drive, use Share, then Copy link. Folders work too.'),
+    h('div', { class: 'foot' }, h('span'), h('button', { class: 'btn primary' }, 'Add link')));
+  });
+}
+
+/* ---------- screens ---------- */
+function habitDay(hb, date, done, label) {
+  const scheduled = hb.days.includes(parseDay(date).getDay());
+  const on = done.has(date);
+  const long = parseDay(date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+  return h('button', { type: 'button', class: `dot${on ? ' on' : ''}${scheduled ? '' : ' off'}`, 'aria-pressed': String(on), 'aria-label': `${hb.title}, ${long}`, data: { key: `h${hb.id}${date}` }, onclick: () => store.setCheck(hb.id, date, !on) }, on ? icon('check') : label);
+}
+
+function todayView() {
+  const day = today();
+  const due = openTasks().filter((t) => t.due && t.due <= day);
+  const finished = activeTasks().filter((t) => t.done && t.doneAt && dayKey(new Date(t.doneAt)) === day);
+  const habits = store.all('habit').filter((x) => x.days.includes(new Date().getDay())).sort((a, b) => a.createdAt - b.createdAt);
+  const waiting = inbox().length;
+  const projects = containers('projects').sort((a, b) => (a.due || '9').localeCompare(b.due || '9') || byNew(a, b));
+  const gems = store.all('note').filter((n) => !n.archived && (n.summary || distill(n.body, 'highlight').length)).sort((a, b) => a.id.localeCompare(b.id));
+  const gem = gems[Math.floor(parseDay(day) / 864e5) % gems.length];
+  const dump = h('textarea', { rows: 2, placeholder: 'Dump an idea. Sort it later.', 'aria-label': 'Dump an idea', data: { key: 'dump', draft: '1' } });
+  const saveDump = () => {
+    const text = dump.value.trim();
+    if (!text) { dump.focus(); return; }
+    dump.value = '';
+    addIdea(text);
+    toast('Saved to Inbox');
+  };
+  dump.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveDump(); } });
+  return [
+    head(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })),
+    h('form', { class: 'dump', onsubmit: (e) => { e.preventDefault(); saveDump(); } }, dump, h('button', { class: 'btn ink' }, 'Save')),
+    h('div', { class: 'cols' },
+      h('div', null,
+        section('Every day', [dailyList(day), addDaily('adddaily')]),
+        section('To do today', [
+          due.length + finished.length ? taskList([...due, ...finished]) : empty('Nothing due today.'),
+          addForm('addtoday', 'Add a task for today', (v) => store.add('task', { title: v, due: day, parentId: null, done: false })),
+        ], h('a', { href: '#/tasks' }, 'All tasks')),
+        projects.length > 0 && section('Active projects', h('ul', { class: 'list' }, projects.slice(0, 5).map(containerRow)), projects.length > 5 && h('a', { href: '#/library/projects' }, `All ${projects.length}`))),
+      h('div', null,
+        section('Habits', habits.length ? h('ul', { class: 'list' }, habits.map((x) => {
+          const done = doneDates(x.id), n = streak(x.days, done, day);
+          return h('li', { class: 'row habit' }, habitDay(x, day, done, ''), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title), h('span', { class: 'meta' }, n ? `${n} in a row` : 'Start today')));
+        })) : empty('No habits today.', btn('New habit', () => editHabit(), 'small', 'plus')), h('a', { href: '#/habits' }, 'Week view')),
+        section('Inbox', waiting ? h('a', { class: 'btn wide', href: '#/inbox' }, `Sort ${count(waiting, 'idea')}`) : empty('All sorted.')),
+        gem && section('Worth rereading', h('a', { class: 'gem', href: `#/note/${gem.id}` }, h('mark', null, gem.summary || distill(gem.body, 'highlight')[0]), h('span', { class: 'meta' }, noteName(gem)))))),
+  ];
+}
+
+function containerRow(c) {
+  const tasks = store.all('task').filter((t) => t.parentId === c.id);
+  const done = tasks.filter((t) => t.done).length;
+  const notes = notesIn(c.id).length;
+  return h('li', { class: 'row' }, h('a', { class: 'rowmain', href: `#/c/${c.id}` },
+    h('span', { class: 'rowtitle' }, swatch(c.archived ? 'archive' : c.type), c.title),
+    h('span', { class: 'meta' },
+      c.type === 'projects' && c.due && !c.archived && h('span', { class: c.due < today() ? 'late' : '' }, dueLabel(c.due)),
+      tasks.length > 0 && h('span', null, `${done} of ${count(tasks.length, 'task')}`),
+      h('span', null, count(notes, 'note')))),
+  c.type === 'projects' && tasks.length > 0 && h('progress', { max: tasks.length, value: done, 'aria-label': `${c.title} progress` }));
+}
+
+function inboxView() {
+  const list = inbox();
+  return [
+    head('Inbox', btn('Capture', () => capture(), 'primary', 'plus')),
+    h('p', { class: 'lead' }, 'Give each idea a home. Ask: which project will this help first?'),
+    list.length ? h('ul', { class: 'list cards' }, list.map((n) => h('li', { class: 'card' },
+      h('a', { class: 'rowmain', href: `#/note/${n.id}` }, h('span', { class: 'rowtitle' }, noteName(n)), n.body && n.title && h('span', { class: 'meta' }, h('span', { class: 'clip' }, n.body.slice(0, 200)))),
+      h('div', { class: 'chips' },
+        homePicker(n, { inboxLabel: 'File in…', label: `File ${noteName(n)} in`, onpick: (v) => resolveHome(v, (id) => { if (id) { store.patch(n.id, { parentId: id }); toast(`Filed in ${store.get(id).title}`, { label: 'Undo', run: () => store.patch(n.id, { parentId: null }) }); } }) }),
+        attachments(n.id).length === 0 && btn('Make a task', () => {
+          const t = store.add('task', { title: noteName(n), notes: n.title ? n.body : '', due: null, parentId: null, done: false });
+          const undo = store.remove(n.id);
+          toast('Moved to Tasks', { label: 'Undo', run: () => { undo(); store.remove(t.id); } });
+        }, 'small', 'tasks'),
+        btn('Archive', () => { store.patch(n.id, { archived: true }); toast('Archived', { label: 'Undo', run: () => store.patch(n.id, { archived: false }) }); }, 'small', 'archive'),
+        iconBtn(`Delete ${noteName(n)}`, 'trash', () => removeWithUndo(n, 'Idea deleted'))))))
+      : empty('Your inbox is clear. Anything you capture lands here first.'),
+  ];
+}
+
+function libraryView(tab = 'projects') {
+  if (tab !== 'archive' && !TYPES[tab]) tab = 'projects';
+  const tabs = h('nav', { class: 'para', 'aria-label': 'Library sections' }, [...Object.keys(TYPES), 'archive'].map((k) =>
+    h('a', { href: `#/library/${k}`, class: k, 'aria-current': k === tab ? 'page' : null }, TYPES[k]?.many || 'Archive')));
+  if (tab === 'archive') {
+    const cs = store.all('container').filter((c) => c.archived).sort(byNew), ns = store.all('note').filter((n) => n.archived).sort(byNew);
+    return [head('Library'), tabs, h('p', { class: 'lead' }, 'Finished or paused. Still searchable, out of your way.'),
+      cs.length > 0 && h('ul', { class: 'list' }, cs.map(containerRow)), ns.length > 0 && section('Notes', noteList(ns)),
+      !cs.length && !ns.length && empty('Nothing archived yet.')];
+  }
+  const t = TYPES[tab], list = containers(tab);
+  const have = new Set(list.map((c) => c.title));
+  return [
+    head('Library', btn(`New ${t.one.toLowerCase()}`, () => editContainer(null, tab, (c) => go(`#/c/${c.id}`)), 'primary', 'plus')),
+    tabs, h('p', { class: 'lead' }, t.hint),
+    list.length ? h('ul', { class: 'list' }, list.map(containerRow)) : empty(t.empty),
+    tab === 'areas' && list.length < 3 && h('div', { class: 'chips' }, STARTER_AREAS.filter((a) => !have.has(a)).map((a) => btn(a, () => store.add('container', { type: 'areas', title: a, outcome: '', due: null }), 'small', 'plus'))),
+  ];
+}
+
+function containerView(id) {
+  const c = store.get(id);
+  if (!c) return missing();
+  const tasks = tasksIn(id), notes = notesIn(id);
+  return [
+    h('div', { class: 'crumb' }, h('a', { href: `#/library/${c.archived ? 'archive' : c.type}` }, icon('back'), c.archived ? 'Archive' : TYPES[c.type].many)),
+    head([swatch(c.archived ? 'archive' : c.type), c.title], iconBtn('Edit', 'edit', () => editContainer(c)),
+      iconBtn(c.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !c.archived }); toast(c.archived ? 'Back in your library' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: c.archived }) }); }, c.archived ? 'on' : ''),
+      iconBtn('Delete', 'trash', () => { go(`#/library/${c.type}`); removeWithUndo(c, 'Deleted. Its notes went back to the Inbox.'); })),
+    (c.outcome || c.due) && h('p', { class: 'lead' }, c.outcome, c.due && h('span', { class: !c.archived && c.due < today() ? 'late due' : 'due' }, `Finish by ${dueLabel(c.due)}`)),
+    section('Tasks', [tasks.length > 0 && taskList(tasks, { showHome: false }), addForm(`addtask${id}`, 'Add a task', (v) => store.add('task', { title: v, due: null, parentId: id, done: false }))]),
+    section('Notes', [notes.length > 0 && noteList(notes),
+      h('div', { class: 'chips' }, btn('New note', () => go(`#/note/${store.add('note', { title: '', body: '', parentId: id }).id}`), 'small', 'plus'),
+        notes.length > 0 && btn('Combine key points', () => combine(c, notes), 'small', 'note'))]),
+    attachBar(id),
+  ];
+}
+// Express: turn what you distilled into a first draft.
+function combine(c, notes) {
+  const body = notes.map((n) => {
+    const points = distill(n.body, 'bold');
+    if (!n.summary && !points.length) return '';
+    return [`## ${noteName(n)}`, n.summary, ...points.map((p) => `- ${p}`)].filter(Boolean).join('\n');
+  }).filter(Boolean).join('\n\n');
+  if (!body) { toast('Bold or highlight something in these notes first.'); return; }
+  go(`#/note/${store.add('note', { title: `${c.title}: draft`, body, parentId: c.id }).id}`);
+}
+
+let noteMode = { id: null, read: true, layer: 'all' };
+function noteView(id) {
+  const n = store.get(id);
+  if (!n) return missing();
+  if (noteMode.id !== id) noteMode = { id, read: !!n.body, layer: 'all' };
+  const c = home(n);
+  const save = (f) => store.patch(id, f, { quiet: true });
+  const grow = (el) => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + 2}px`; };
+  const title = h('textarea', { class: 'title', rows: 1, value: n.title, placeholder: 'Untitled note', 'aria-label': 'Title', maxlength: 500, data: { key: 'title' }, oninput: (e) => { e.target.value = e.target.value.replace(/\n/g, ' '); grow(e.target); save({ title: e.target.value }); } });
+  const summary = h('textarea', { class: 'summary', rows: 1, value: n.summary || '', placeholder: 'Sum it up in your own words', 'aria-label': 'Summary', data: { key: 'summary' }, oninput: (e) => { grow(e.target); save({ summary: e.target.value }); } });
+  requestAnimationFrame(() => [title, summary].forEach(grow));
+  const setMode = (m) => { Object.assign(noteMode, m); render(); if (m.read === false) main.querySelector('.body')?.focus(); };
+
+  let body, tools;
+  if (noteMode.read) {
+    const layer = noteMode.layer;
+    const seg = (v, label) => h('label', null, h('input', { type: 'radio', name: 'layer', checked: layer === v, data: { key: `layer${v}` }, onchange: () => setMode({ layer: v }) }), h('span', null, label));
+    tools = h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'Show'), seg('all', 'Everything'), seg('bold', 'Bold'), seg('highlight', 'Highlights'));
+    const points = layer === 'all' ? [] : distill(n.body, layer);
+    body = layer === 'all' ? (n.body ? markdown(n.body, (line) => {
+      const lines = store.get(id).body.split('\n');
+      lines[line] = lines[line].replace(/\[([ xX])\]/, (_, x) => (x === ' ' ? '[x]' : '[ ]'));
+      store.patch(id, { body: lines.join('\n') });
+    }) : empty('This note is empty.'))
+      : points.length ? h('ul', { class: `points ${layer}` }, points.map((p) => h('li', null, layer === 'highlight' ? h('mark', null, p) : p)))
+        : empty(layer === 'bold' ? 'Nothing bold yet. Edit the note and bold the best lines.' : 'No highlights yet. Edit the note and highlight the best of the bold lines.');
+  } else {
+    const ta = h('textarea', { class: 'body', rows: 12, value: n.body, placeholder: 'Write here…', 'aria-label': 'Note', data: { key: 'body' }, oninput: () => { grow(ta); save({ body: ta.value }); } });
+    requestAnimationFrame(() => grow(ta));
+    const surround = (mark) => () => {
+      const { selectionStart: a, selectionEnd: b, value } = ta;
+      const raw = value.slice(a, b), sel = raw.trim();
+      const lead = raw.indexOf(sel), from = a + (sel ? lead : 0);
+      const has = sel && value.slice(from - mark.length, from) === mark && value.slice(from + sel.length, from + sel.length + mark.length) === mark;
+      ta.focus();
+      // Marks work per line, so a selection over several lines is wrapped line by line.
+      const wrapped = sel.split('\n').map((l) => (l.trim() ? l.replace(/^(\s*(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|#{1,3}\s+|>\s?)?)(.*?)(\s*)$/, `$1${mark}$2${mark}$3`) : l)).join('\n');
+      if (has) ta.setRangeText(sel, from - mark.length, from + sel.length + mark.length, 'select');
+      else if (sel) {
+        ta.setRangeText(wrapped, from, from + sel.length, 'select');
+        if (wrapped === mark + sel + mark) ta.setSelectionRange(from + mark.length, from + mark.length + sel.length);
+      } else { ta.setRangeText(mark + mark, a, b, 'end'); ta.setSelectionRange(a + mark.length, a + mark.length); }
+      ta.dispatchEvent(new Event('input'));
+    };
+    const prefix = (p) => () => {
+      const start = ta.value.lastIndexOf('\n', ta.selectionStart - 1) + 1;
+      ta.focus();
+      ta.setRangeText(p, start, start, 'end');
+      ta.setSelectionRange(ta.value.indexOf('\n', start) < 0 ? ta.value.length : ta.value.indexOf('\n', start), ta.value.indexOf('\n', start) < 0 ? ta.value.length : ta.value.indexOf('\n', start));
+      ta.dispatchEvent(new Event('input'));
+    };
+    ta.addEventListener('keydown', (e) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key === 'b') { e.preventDefault(); surround('**')(); }
+      if (e.key === 'h' || e.key === 'e') { e.preventDefault(); surround('==')(); }
+    });
+    const tool = (label, run, cls = '') => h('button', { type: 'button', class: `btn small ${cls}`, onpointerdown: (e) => e.preventDefault(), onclick: run }, label);
+    tools = h('div', { class: 'chips' }, tool('Bold', surround('**'), 'b'), tool('Highlight', surround('=='), 'hl'), tool('Heading', prefix('## ')), tool('List', prefix('- ')), tool('Checklist', prefix('- [ ] ')));
+    body = ta;
+  }
+  return [
+    h('div', { class: 'crumb' }, c ? h('a', { href: `#/c/${c.id}` }, icon('back'), c.title) : h('a', { href: n.archived ? '#/library/archive' : '#/inbox' }, icon('back'), n.archived ? 'Archive' : 'Inbox'),
+      h('div', { class: 'actions' },
+        iconBtn(n.pinned ? 'Unpin' : 'Pin to top', 'pin', () => store.patch(id, { pinned: !n.pinned }), n.pinned ? 'on' : ''),
+        iconBtn(n.archived ? 'Move out of archive' : 'Archive', 'archive', () => { store.patch(id, { archived: !n.archived }); toast(n.archived ? 'Out of the archive' : 'Archived', { label: 'Undo', run: () => store.patch(id, { archived: n.archived }) }); }, n.archived ? 'on' : ''),
+        iconBtn('Delete', 'trash', () => { go(c ? `#/c/${c.id}` : '#/inbox'); removeWithUndo(store.get(id), 'Note deleted'); }))),
+    h('article', { class: 'note' }, title, summary,
+      h('div', { class: 'notebar' }, tools, btn(noteMode.read ? 'Edit' : 'Done', () => setMode({ read: !noteMode.read, layer: 'all' }), noteMode.read ? 'small' : 'small primary')),
+      body),
+    h('label', { class: 'field inlinefield' }, 'Filed in', homePicker(n, { onpick: (v) => resolveHome(v, (p) => store.patch(id, { parentId: p })) })),
+    attachBar(id),
+  ];
+}
+
+function tasksView() {
+  const day = today(), open = openTasks();
+  const done = activeTasks().filter((t) => t.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  const groups = [['Overdue', open.filter((t) => t.due && t.due < day)], ['Today', open.filter((t) => t.due === day)], ['Coming up', open.filter((t) => t.due > day)], ['No date', open.filter((t) => !t.due)]];
+  return [head('Tasks'),
+    section('Every day', [dailyList(day), addDaily('adddaily')]),
+
+    addForm('addtask', 'Add a task', (v) => store.add('task', { title: v, due: null, parentId: null, done: false })),
+    open.length ? groups.filter(([, l]) => l.length).map(([name, l]) => section(name, taskList(l))) : empty('No open tasks.'),
+    done.length > 0 && h('details', { data: { key: 'done' } }, h('summary', null, `Done (${done.length})`), taskList(done.slice(0, 50)))];
+}
+
+function habitsView() {
+  const day = today(), week = Array.from({ length: 7 }, (_, i) => addDays(day, i - 6));
+  const list = store.all('habit').sort((a, b) => a.createdAt - b.createdAt);
+  return [head('Habits', btn('New habit', () => editHabit(), 'primary', 'plus')),
+    list.length ? h('ul', { class: 'list cards' }, list.map((x) => {
+      const done = doneDates(x.id), n = streak(x.days, done, day);
+      const since = Math.max(0, Math.round((parseDay(day) - parseDay(dayKey(new Date(x.createdAt)))) / 864e5));
+      const span = Array.from({ length: Math.min(28, since + 1) }, (_, i) => addDays(day, -i)).filter((d) => x.days.includes(parseDay(d).getDay()));
+      const hit = span.filter((d) => done.has(d)).length;
+      return h('li', { class: 'card habitcard' },
+        h('button', { type: 'button', class: 'rowmain', onclick: () => editHabit(x) }, h('span', { class: 'rowtitle' }, x.title),
+          h('span', { class: 'meta' }, h('span', null, n ? `${n} in a row` : 'No streak yet'), span.length > 0 && h('span', null, `${hit} of ${count(span.length, 'day')} lately`))),
+        h('div', { class: 'hweek' }, week.map((d) => h('div', { class: d === day ? 'now' : '' }, h('span', { 'aria-hidden': 'true' }, WEEK[parseDay(d).getDay()]), habitDay(x, d, done, String(parseDay(d).getDate()))))));
+    })) : empty('Start with one small habit you can do on a bad day.')];
+}
+
+// Calendar: tasks by due date, project deadlines, daily tasks and habits, per day.
+const cal = { mode: 'month', day: null, at: null };
+const mondayOf = (key) => addDays(key, -((parseDay(key).getDay() + 6) % 7));
+function habitsOn(day) {
+  return store.all('habit').filter((x) => x.days.includes(parseDay(day).getDay()) && dayKey(new Date(x.createdAt)) <= day).sort((a, b) => a.createdAt - b.createdAt);
+}
+function calendarView() {
+  const now = today();
+  cal.day ||= now;
+  cal.at ||= now; // any day inside the month or week on screen
+  const month = cal.mode === 'month', atDate = parseDay(cal.at);
+  const first = month ? mondayOf(`${cal.at.slice(0, 7)}-01`) : mondayOf(cal.at);
+  const lastOfMonth = dayKey(new Date(atDate.getFullYear(), atDate.getMonth() + 1, 0, 12));
+  const end = month ? addDays(mondayOf(lastOfMonth), 6) : addDays(first, 6);
+  const days = [];
+  for (let d = first; d <= end; d = addDays(d, 1)) days.push(d);
+  const byDay = Map.groupBy ? Map.groupBy(activeTasks().filter((t) => t.due), (t) => t.due) : activeTasks().filter((t) => t.due).reduce((m, t) => m.set(t.due, [...(m.get(t.due) || []), t]), new Map());
+  const deadlines = containers('projects').filter((p) => p.due);
+  const checks = new Set(store.all('check').filter((c) => c.on).map((c) => `${c.habitId}:${c.date}`));
+  const pick = (d) => { cal.day = d; if (month && d.slice(0, 7) !== cal.at.slice(0, 7)) cal.at = d; render(); };
+  const move = (n) => {
+    cal.at = month ? dayKey(new Date(atDate.getFullYear(), atDate.getMonth() + n, 1, 12)) : addDays(cal.at, 7 * n);
+    cal.day = month ? (cal.at.slice(0, 7) === now.slice(0, 7) ? now : cal.at) : addDays(cal.day, 7 * n);
+    render();
+  };
+  const cell = (d) => {
+    const tasks = (byDay.get(d) || []).sort((a, b) => !!a.done - !!b.done), ends = deadlines.filter((p) => p.due === d);
+    const routine = [...habitsOn(d), ...dailies(d)], did = routine.filter((x) => checks.has(`${x.id}:${d}`)).length;
+    const room = month ? 3 : 12, chips = [...ends.map((p) => h('span', { class: 'ev deadline' }, p.title)), ...tasks.map((t) => h('span', { class: `ev${t.done ? ' done' : ''}` }, t.title))];
+    const label = [parseDay(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), tasks.length && count(tasks.length, 'task'), ends.length && count(ends.length, 'deadline'), routine.length && d <= now && `${did} of ${routine.length} daily tasks and habits done`].filter(Boolean).join(', ');
+    return h('button', { type: 'button', class: `day${month && d.slice(0, 7) !== cal.at.slice(0, 7) ? ' out' : ''}${d === now ? ' now' : ''}`, 'aria-pressed': String(d === cal.day), 'aria-label': label, data: { key: `c${d}` }, onclick: () => pick(d) },
+      h('span', { class: 'num' }, String(parseDay(d).getDate())),
+      h('span', { class: 'evs' }, chips.slice(0, room), chips.length > room && h('span', { class: 'more' }, `+${chips.length - room} more`)),
+      routine.length > 0 && d <= now && h('progress', { max: routine.length, value: did, 'aria-hidden': 'true' }));
+  };
+  const seg = (v, label) => h('label', null, h('input', { type: 'radio', name: 'calmode', checked: cal.mode === v, data: { key: `mode${v}` }, onchange: () => { cal.mode = v; cal.at = cal.day; render(); } }), h('span', null, label));
+  const d = cal.day, tasks = (byDay.get(d) || []), ends = deadlines.filter((p) => p.due === d), habits = habitsOn(d);
+  const title = month ? atDate.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+    : `${parseDay(first).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} – ${parseDay(end).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
+  return [
+    head(title, iconBtn(month ? 'Previous month' : 'Previous week', 'back', () => move(-1)), iconBtn(month ? 'Next month' : 'Next week', 'back', () => move(1), 'flip'),
+      btn('Today', () => { cal.day = cal.at = today(); render(); }, 'small'),
+      h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'View'), seg('month', 'Month'), seg('week', 'Week'))),
+    h('div', { class: `cal ${cal.mode}` }, [1, 2, 3, 4, 5, 6, 0].map((w) => h('span', { class: 'dow', 'aria-hidden': 'true' }, WEEKDAYS[w].slice(0, 3))), days.map(cell)),
+    h('div', { class: 'cols' },
+      section(parseDay(d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), [
+        ends.length > 0 && h('ul', { class: 'list deadlines' }, ends.map(containerRow)),
+        tasks.length > 0 && taskList(tasks),
+        addForm(`addcal${d}`, 'Add a task on this day', (v) => store.add('task', { title: v, due: d, parentId: null, done: false }))]),
+      d <= now && (dailies(d).length || habits.length) ? section('Daily tasks and habits', [dailyList(d),
+        habits.length > 0 && h('ul', { class: 'list gaptop' }, habits.map((x) => h('li', { class: 'row habit' }, habitDay(x, d, doneDates(x.id), ''), h('div', { class: 'rowmain' }, h('span', { class: 'rowtitle' }, x.title)))))]) : ''),
+  ];
+}
+
+let query = '';
+function searchView() {
+  const results = h('div');
+  const run = () => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const match = (...texts) => { const s = texts.filter(Boolean).join(' ').toLowerCase(); return words.every((w) => s.includes(w)); };
+    if (!words.length) { results.replaceChildren(empty('Search notes, tasks, projects, links and files.')); return; }
+    const extra = (id) => attachments(id).map((a) => `${a.title || ''} ${a.name || ''} ${a.url || ''}`).join(' ');
+    const cs = store.all('container').filter((c) => match(c.title, c.outcome, extra(c.id)));
+    const ns = store.all('note').filter((n) => match(n.title, n.summary, n.body, extra(n.id))).sort(byNew);
+    const ds = store.all('daily').filter((d) => match(d.title));
+    const ts = store.all('task').filter((t) => match(t.title, t.notes)).sort((a, b) => !!a.done - !!b.done || byNew(a, b));
+    const parts = [cs.length > 0 && section('Library', h('ul', { class: 'list' }, cs.map(containerRow))), ns.length > 0 && section('Notes', noteList(ns.slice(0, 100), { showHome: true })), ts.length > 0 && section('Tasks', taskList(ts.slice(0, 100))), ds.length > 0 && section('Every day', h('ul', { class: 'list' }, ds.map((d) => dailyRow(d, today()))))].filter(Boolean);
+    results.replaceChildren(...(parts.length ? parts : [empty('No matches. Try fewer words.')]));
+  };
+  run();
+  return [head('Search'), h('input', { type: 'search', class: 'big', value: query, placeholder: 'Search everything', 'aria-label': 'Search everything', data: { key: 'search', focus: '1' }, oninput: (e) => { query = e.target.value; run(); } }), results];
+}
+
+function reviewView() {
+  const day = today();
+  const late = openTasks().filter((t) => t.due && t.due < day);
+  const projects = containers('projects');
+  const stuck = projects.filter((p) => !store.all('task').some((t) => t.parentId === p.id && !t.done));
+  const waiting = inbox().length;
+  const last = store.all('review').sort(byNew)[0];
+  const step = (ok, title, text, body) => h('li', { class: `step${ok ? ' ok' : ''}` }, h('span', { class: 'tick' }, ok && icon('check')), h('div', null, h('h2', null, title), h('p', null, text), body));
+  return [head('Weekly review'),
+    h('p', { class: 'lead' }, last ? `Last done ${dueLabel(dayKey(new Date(last.updatedAt))).toLowerCase()}. ` : '', 'Ten minutes, once a week, keeps the system trustworthy.'),
+    h('ol', { class: 'steps' },
+      step(!waiting, 'Clear the inbox', waiting ? `${count(waiting, 'idea')} to sort.` : 'All sorted.', waiting > 0 && h('a', { class: 'btn small', href: '#/inbox' }, 'Open inbox')),
+      step(!late.length, 'Deal with overdue tasks', late.length ? 'Do it, move the date, or delete it.' : 'Nothing overdue.', late.length > 0 && taskList(late)),
+      step(!stuck.length, 'Give every project a next task', stuck.length ? 'These have nothing left to do. Add a task, or archive the project if it is finished.' : projects.length ? 'Every project has a next task.' : 'You have no active projects.', stuck.length > 0 && h('ul', { class: 'list' }, stuck.map(containerRow)))),
+    btn('Finish review', () => { if (last) store.patch(last.id, { at: day }); else store.add('review', { at: day }); toast('Review finished'); go('#/today'); }, 'primary')];
+}
+
+let installEvent = null;
+function settingsView() {
+  const on = drive.connected(), id = drive.clientId();
+  const idInput = h('input', { type: 'text', value: store.setting('clientId') || '', placeholder: 'xxxxx.apps.googleusercontent.com', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
+  const restore = h('input', { type: 'file', accept: '.json,application/json', class: 'sr', tabindex: -1, 'aria-hidden': 'true', onchange: async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try { const n = store.importBackup(await f.text()); toast(n ? `${count(n, 'item')} restored` : 'Everything in that backup is already here'); } catch { toast('That file is not a Second Brain backup.'); }
+  } });
+  const last = store.setting('lastSync');
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return [head('Settings'),
+    section('Google Drive', [
+      h('p', null, on ? 'Your notes, tasks and habits sync through a folder called “JM Second Brain” in your Drive. Files you add upload there too.' : 'Connect Drive to use the app on all your devices and to upload files. Without it, everything stays on this device and you can still paste Drive links.'),
+      on ? [h('p', { class: 'hint' }, drive.status().text, last ? `. Last synced ${new Date(last).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.` : '.'),
+        h('div', { class: 'chips' }, btn('Sync now', syncTap, 'primary'), btn('Disconnect', async () => { await drive.disconnect(); render(); }))]
+        : [!id && h('p', { class: 'hint' }, 'This needs a free Google Client ID, set up once. The steps are in README.md.'),
+          h('details', { open: !id }, h('summary', null, 'Client ID'), h('form', { class: 'stack', onsubmit: async (e) => { e.preventDefault(); await store.setSetting('clientId', idInput.value.trim()); render(); toast('Client ID saved'); } },
+            h('label', { class: 'field' }, 'Google Client ID', idInput),
+            h('p', { class: 'hint' }, 'Redirect address to register with Google: ', h('code', null, drive.redirectUri())),
+            h('button', { class: 'btn small' }, 'Save Client ID'))),
+          id && btn('Connect Google Drive', () => { if (navigator.onLine) drive.connect(); else toast('You are offline. Connect when you are back online.'); }, 'primary')],
+    ]),
+    !standalone && section('Install', [installEvent ? btn('Install on this device', async () => { installEvent.prompt(); await installEvent.userChoice; installEvent = null; render(); }, 'primary')
+      : h('p', null, ios ? 'In Safari, tap Share, then Add to Home Screen.' : 'In Chrome or Edge, use the install icon in the address bar. In Safari on Mac, choose File, then Add to Dock.'),
+    h('p', { class: 'hint' }, 'Once installed it opens like any other app and works offline.')]),
+    section('Backup', [h('p', null, 'Save a copy of all notes, tasks and habits. Attached files are not included.'),
+      h('div', { class: 'chips' }, btn('Download backup', () => {
+        const url = URL.createObjectURL(new Blob([JSON.stringify({ app: 'jm-second-brain', version: 1, records: store.snapshot() }, null, 1)], { type: 'application/json' }));
+        h('a', { href: url, download: `second-brain-${today()}.json` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }), btn('Restore backup', () => restore.click()), restore),
+      h('p', { class: 'hint' }, 'Restoring merges with what is here. If an item differs, the newer one is kept.')])];
+}
+const missing = () => [head('Not here'), empty('This was deleted or moved.', h('a', { class: 'btn', href: '#/today' }, 'Go to Today'))];
+
+/* ---------- navigation ---------- */
+const VIEWS = { today: todayView, inbox: inboxView, library: libraryView, c: containerView, note: noteView, tasks: tasksView, calendar: calendarView, habits: habitsView, search: searchView, review: reviewView, settings: settingsView };
+const route = () => { const [, name, arg] = location.hash.split('/'); return VIEWS[name] ? { name, arg } : { name: 'today' }; };
+function syncTap() {
+  const s = drive.status().code;
+  if (s === 'off') go('#/settings');
+  else if (s === 'expired') drive.connect();
+  else if (s === 'offline') toast('You are offline. Everything is saved here and will sync later.');
+  else drive.sync();
+}
+function renderNav() {
+  const r = route(), n = inbox().length;
+  const where = r.name === 'c' || r.name === 'note' ? 'library' : r.name;
+  const link = (name, label, ic, badge) => h('a', { href: `#/${name}`, 'aria-current': where === name ? 'page' : null }, icon(ic), h('span', null, label), badge > 0 && h('span', { class: 'badge', 'aria-label': `${badge} to sort` }, String(badge)));
+  const s = drive.status();
+  const syncBtn = h('button', { type: 'button', class: `sync ${s.code}`, onclick: syncTap }, h('span', { class: 'led', 'aria-hidden': 'true' }), h('span', null, s.text));
+  const open = r.name === 'library' ? r.arg || 'projects' : null;
+  document.getElementById('side').replaceChildren(
+    h('div', { class: 'brand' }, 'Second Brain'),
+    btn('Capture', () => capture(), 'capture', 'plus'),
+    link('today', 'Today', 'today'), link('inbox', 'Inbox', 'inbox', n), link('tasks', 'Tasks', 'tasks'), link('calendar', 'Calendar', 'calendar'), link('habits', 'Habits', 'habits'), link('search', 'Search', 'search'), link('review', 'Weekly review', 'review'),
+    h('div', { class: 'sidepara' }, Object.entries(TYPES).map(([k, t]) => [
+      h('a', { class: 'parahead', href: `#/library/${k}`, 'aria-current': open === k ? 'page' : null }, swatch(k), t.many),
+      containers(k).slice(0, 8).map((c) => h('a', { class: 'sub', href: `#/c/${c.id}`, 'aria-current': r.name === 'c' && r.arg === c.id ? 'page' : null }, c.title))]),
+    h('a', { class: 'parahead', href: '#/library/archive', 'aria-current': open === 'archive' ? 'page' : null }, swatch('archive'), 'Archive')),
+    h('div', { class: 'sidefoot' }, syncBtn, h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings', title: 'Settings' }, icon('settings'))));
+  document.getElementById('tabs').replaceChildren(link('today', 'Today', 'today'), link('calendar', 'Calendar', 'calendar'),
+    h('button', { type: 'button', class: 'fab', 'aria-label': 'Quick capture', onclick: () => capture() }, icon('plus')), link('library', 'Library', 'library'), link('habits', 'Habits', 'habits'));
+  const top = main.querySelector('.topbar');
+  const bar = h('div', { class: 'topbar' }, syncBtn.cloneNode(true), h('div', { class: 'actions' },
+    h('a', { class: 'iconbtn', href: '#/inbox', 'aria-label': `Inbox, ${n} to sort` }, icon('inbox'), n > 0 && h('span', { class: 'badge' }, String(n))),
+    h('a', { class: 'iconbtn', href: '#/tasks', 'aria-label': 'Tasks' }, icon('tasks')),
+    h('a', { class: 'iconbtn', href: '#/review', 'aria-label': 'Weekly review' }, icon('review')),
+    h('a', { class: 'iconbtn', href: '#/search', 'aria-label': 'Search' }, icon('search')),
+    h('a', { class: 'iconbtn', href: '#/settings', 'aria-label': 'Settings' }, icon('settings'))));
+  bar.querySelector('.sync').addEventListener('click', syncTap);
+  if (top) top.replaceWith(bar); else main.prepend(bar);
+}
+
+let shown = '', renderLater = false;
+function render() {
+  renderLater = false;
+  const r = route(), key = `${r.name}/${r.arg || ''}`, moved = key !== shown;
+  const focus = !moved && main.contains(document.activeElement) && document.activeElement.dataset.key;
+  const drafts = moved ? [] : [...main.querySelectorAll('[data-draft]')].map((el) => [el.dataset.key, el.value]);
+  const opened = moved ? [] : [...main.querySelectorAll('details[data-key][open]')].map((el) => el.dataset.key);
+  const at = window.scrollY;
+  const byKey = (k) => main.querySelector(`[data-key="${CSS.escape(k)}"]`);
+  main.replaceChildren(...[VIEWS[r.name](r.arg)].flat(9).filter(Boolean));
+  main.className = `v-${r.name}`;
+  shown = key;
+  renderNav();
+  drafts.forEach(([k, v]) => { const el = byKey(k); if (el) el.value = v; });
+  opened.forEach((k) => { const el = byKey(k); if (el) el.open = true; });
+  document.title = `${main.querySelector('h1')?.textContent || (r.name === 'note' && store.get(r.arg) ? noteName(store.get(r.arg)) : 'Today')} · Second Brain`;
+  if (moved) { window.scrollTo(0, 0); (main.querySelector('[data-focus]') || main).focus({ preventScroll: true }); }
+  else { window.scrollTo(0, at); if (focus) byKey(focus)?.focus({ preventScroll: true }); }
+}
+const typing = () => main.contains(document.activeElement) && document.activeElement.matches('textarea, input:not([type=checkbox]):not([type=radio])');
+
+/* ---------- start ---------- */
+store.on((type, ids) => {
+  if (type === 'error') { toast(ids[0]); return; }
+  if (type === 'quiet') renderNav();
+  else if (type === 'local') render();
+  else { // arrived from another device or tab
+    const r = route();
+    if (r.name === 'note' && ids.includes(r.arg)) { const was = typing(); render(); if (was) toast('This note was updated from another device.'); }
+    else if (typing()) { renderLater = true; renderNav(); } else render();
+  }
+  if (type !== 'remote') drive.syncSoon();
+});
+drive.onStatus(() => { if (route().name === 'settings' && !typing()) render(); else renderNav(); });
+main.addEventListener('focusout', () => setTimeout(() => { if (renderLater && !typing()) render(); }, 200));
+addEventListener('hashchange', render);
+addEventListener('online', () => { renderNav(); drive.sync(); });
+addEventListener('offline', renderNav);
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (route().name === 'settings') render(); });
+addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'k' && !document.querySelector('dialog[open]')) { e.preventDefault(); capture(); }
+});
+let drawnDay = today();
+const wake = () => {
+  if (document.visibilityState !== 'visible') return;
+  if (today() !== drawnDay && !typing()) { drawnDay = today(); render(); }
+  drive.sync();
+};
+document.addEventListener('visibilitychange', wake);
+setInterval(wake, 120_000);
+
+async function start() {
+  try { await store.init(); } catch (e) {
+    console.error(e);
+    main.replaceChildren(head('Storage is blocked'), empty('This browser is not letting the app save data. Leave private browsing, or allow site data, then reload.'));
+    return;
+  }
+  const message = await drive.finishSignIn();
+  const params = new URLSearchParams(location.search);
+  if (location.search) history.replaceState(null, '', location.pathname + location.hash);
+  render();
+  if (message) toast(message);
+  const shared = ['title', 'text', 'url'].map((k) => params.get(k)).filter(Boolean);
+  if (shared.length || params.has('capture')) capture({ text: [...new Set(shared)].join('\n') });
+  drive.sync();
+  navigator.storage?.persist?.().catch(() => {});
+  if ('serviceWorker' in navigator) {
+    const hadOne = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadOne) location.reload(); });
+    const reg = await navigator.serviceWorker.register('sw.js').catch((e) => { console.error(e); return null; });
+    const offer = () => { if (reg.waiting && navigator.serviceWorker.controller) toast('A new version is ready.', { label: 'Update', stay: true, run: () => reg.waiting.postMessage('update') }); };
+    if (reg) { offer(); reg.addEventListener('updatefound', () => reg.installing?.addEventListener('statechange', offer)); }
+  }
+}
+start();

@@ -1,0 +1,62 @@
+# JM Second Brain
+
+Notes, tasks, daily tasks, habits and a calendar, organised with Tiago Forte's PARA and CODE methods. It is one web app that installs on iPhone, Android, Mac and Windows, and works offline.
+
+| Step | Where it happens |
+| --- | --- |
+| **Capture** | The yellow box on Today, the + button, or Cmd/Ctrl+K. Android can also share into it from other apps. |
+| **Organize** | Inbox: file each idea into a Project, Area or Resource, or make it a task. |
+| **Distill** | In a note: bold the best lines, highlight the best of those, then sum it up in a sentence. Switch between Everything, Bold and Highlights. |
+| **Express** | In a project: "Combine key points" builds a draft from your bold lines, highlights and summaries. |
+
+## Try it on this Mac
+
+```bash
+python3 -m http.server 8765 --bind 127.0.0.1
+```
+
+Run that in this folder, then open http://localhost:8765. What you save there stays at that address. Use Settings > Backup to move it to the real one.
+
+## 1. Put it online
+
+Phones need an `https://` address to install the app and use it offline. Any static host works. With GitHub Pages:
+
+1. Create a repository and push this folder to it.
+2. In the repository, open Settings > Pages, choose "Deploy from a branch", then `main` and `/ (root)`.
+3. Your address will look like `https://YOUR-NAME.github.io/REPOSITORY/`.
+
+The app's code is public there. Your notes are not: they live on your devices and in your own Drive.
+
+## 2. Connect Google Drive (once)
+
+This turns on sync between devices and direct file uploads. Without it you can still paste Drive links.
+
+1. Go to https://console.cloud.google.com and create a project.
+2. Under "APIs & Services", open the Library and enable **Google Drive API**.
+3. Set up the OAuth consent screen (Google Auth Platform): choose External, fill in the app name and your email, and add the scope `.../auth/drive.file`.
+4. Publish the app, or add your own Google account as a test user.
+5. Under Clients, create an OAuth client of type **Web application**. In "Authorized redirect URIs", add the exact address shown in the app under Settings > Google Drive, including the final `/`. Add one for each address you use.
+6. Copy the Client ID (not a secret) into `js/config.js`, raise `VERSION` in `sw.js`, and upload again.
+7. On each device, open Settings > Connect Google Drive.
+
+The app can only see Drive files it created. They are in a folder called "JM Second Brain".
+
+Google sign-in lasts about an hour. After that the status reads "Tap to sync". Your changes are still saved on the device and go up at the next sync.
+
+## 3. Install it
+
+- **iPhone, iPad:** open the address in Safari, tap Share, then Add to Home Screen.
+- **Android:** open it in Chrome, then use the menu > Install app.
+- **Mac, Windows:** use the install icon in the Chrome or Edge address bar. In Safari on Mac, choose File > Add to Dock.
+
+Install first, then connect Drive inside the installed app. On iPhone, the installed app and Safari keep separate data.
+
+## Good to know
+
+- If the same note is edited on two devices before they sync, both versions are kept.
+- Files added offline upload at the next sync. Other devices open them from Drive, which needs a connection.
+- Without Drive, clearing the browser's data deletes your notes. Download a backup now and then.
+
+## Changing the app
+
+There is no build step. After editing any file, raise `VERSION` in `sw.js` so installed copies update. Run the tests with `node --test tests/*.mjs`.
