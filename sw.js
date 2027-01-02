@@ -1,7 +1,7 @@
 // Raise VERSION whenever any app file changes, so installed copies pick up the update.
-const VERSION = 'v11';
+const VERSION = 'v12';
 const CACHE = `second-brain-${VERSION}`;
-const SHELL = ['./', 'css/app.css', 'css/planner.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js', 'js/brain.js', 'js/scan.js', 'js/scan-page.js', 'js/when.js', 'js/resurface.js', 'js/clip.js', 'js/reading.js', 'js/templates.js', 'js/planner.js',
+const SHELL = ['./', 'css/app.css', 'css/planner.css', 'js/app.js', 'js/config.js', 'js/dom.js', 'js/drive.js', 'js/logic.js', 'js/store.js', 'js/brain.js', 'js/scan.js', 'js/scan-page.js', 'js/when.js', 'js/resurface.js', 'js/clip.js', 'js/reading.js', 'js/remind.js', 'js/reminders.js', 'js/service.js', 'js/templates.js', 'js/planner.js',
   ...['board', 'days', 'grid', 'history', 'holidays', 'ink', 'plans'].map((n) => `js/planner/${n}.js`),
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
@@ -22,6 +22,46 @@ async function takeShare(request) {
   const words = Object.fromEntries(['title', 'text', 'url'].map((k) => [k, String(form.get(k) || '')]));
   await box.put('./shared/about', Response.json({ ...words, files: files.map((f) => ({ name: f.name, type: f.type })) }));
 }
+/* ---------- reminders ---------- */
+// A ring arrives empty. What it is for is looked up in the list the app keeps on this device.
+const done = (req) => new Promise((ok, no) => { req.onsuccess = () => ok(req.result); req.onerror = () => no(req.error); });
+async function openLocal() {
+  const open = indexedDB.open('second-brain');
+  open.onupgradeneeded = () => open.transaction.abort(); // the app makes the database, not this
+  const db = await done(open);
+  db.onversionchange = () => db.close();
+  return db;
+}
+async function ring() {
+  const show = (r) => self.registration.showNotification(r.title, { body: r.body, tag: r.tag, icon: 'icons/icon-192.png', data: { url: r.url } });
+  const now = Date.now();
+  let list = [], test = false;
+  try {
+    const db = await openLocal(), box = db.transaction('local', 'readwrite').objectStore('local');
+    const [all, upTo, asked] = await Promise.all(['reminders', 'rungUpTo', 'testRing'].map((k) => done(box.get(k))));
+    list = (all || []).filter((r) => r.at <= now + 90_000 && r.at > Math.max(upTo || 0, now - 3 * 3600_000));
+    test = asked > now - 120_000;
+    if (list.length) box.put(Math.max(...list.map((r) => r.at)), 'rungUpTo');
+    if (test) box.delete('testRing');
+    db.close();
+  } catch (e) { console.error(e); }
+  // Phones expect something to show for every ring.
+  if (test) await show({ title: 'Reminders are working', body: 'This is what one looks like.', url: '#/today', tag: 'test' });
+  else if (!list.length) await show({ title: 'Second Brain', body: 'Open to see what is next.', url: '#/today', tag: 'nudge' });
+  if (list.length > 4) { await show({ ...list[0], body: `And ${list.length - 1} more now`, url: '#/today' }); return; }
+  for (const r of list) await show(r);
+}
+self.addEventListener('push', (e) => e.waitUntil(ring()));
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = e.notification.data?.url || '#/today';
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(async (open) => {
+    const here = open.find((c) => c.url.startsWith(self.registration.scope));
+    if (!here) return self.clients.openWindow(self.registration.scope + url);
+    here.postMessage({ go: url });
+    return here.focus();
+  }));
+});
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method === 'POST' && url.href === new URL('./share', self.registration.scope).href) {

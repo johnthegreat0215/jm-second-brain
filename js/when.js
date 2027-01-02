@@ -108,32 +108,36 @@ const RULES = [
   [`(${DAY})`, (m, today) => ({ due: coming(dayOf(m[1]), today) })],
   [`(?:by |due |on )?(${MONTH}) (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?`, (m, today) => ({ due: onDate(monthOf(m[1]), Number(m[2]), Number(m[3]), today) })],
   [`(?:by |due |on )?(?:the )?(\\d{1,2})(?:st|nd|rd|th)?(?: of)? (${MONTH})(?:,? (\\d{4}))?`, (m, today) => ({ due: onDate(monthOf(m[2]), Number(m[1]), Number(m[3]), today) })],
+  ['(?:at )?(\\d{1,2})(?::([0-5]\\d))? ?([ap])\\.?m\\.?', (m) => { const hh = Number(m[1]); return hh < 1 || hh > 12 ? null : { at: `${String((hh % 12) + (m[3] === 'p' ? 12 : 0)).padStart(2, '0')}:${m[2] || '00'}` }; }],
+  ['at ([01]?\\d|2[0-3]):([0-5]\\d)', (m) => ({ at: `${m[1].padStart(2, '0')}:${m[2]}` })],
   ['(?:by |due |on )?(\\d{4})-(\\d{2})-(\\d{2})', (m, today) => ({ due: onDate(Number(m[2]) - 1, Number(m[3]), Number(m[1]), today) })],
 ].map(([src, read, where]) => ({ read, end: new RegExp(`(?:^|[\\s,(])${src}[\\s.!)]*$`, 'i'), start: where === 'end' ? null : new RegExp(`^${src}(?:\\s*[:,]\\s*|\\s+(?=\\S))`, 'i') }));
 
 // Reads a date, a repeat and a closing "!" (top three) out of a task. Anything unclear stays in the title.
-export function readTask(text, today) {
-  let title = text.trim(), due = null, repeat = null, top = false;
+// `clock` is the time now, so "at 9am" typed at ten means tomorrow.
+export function readTask(text, today, clock = '') {
+  let title = text.trim(), due = null, repeat = null, top = false, at = null;
   const bang = title.match(/\s!+$/);
   if (bang) { top = true; title = title.slice(0, bang.index).trim(); }
-  for (let round = 0; round < 2; round++) { // a repeat and a date may both be there: "every month on jan 15"
+  for (let round = 0; round < 3; round++) { // a repeat, a date and a time may all be there: "every month on jan 15"
     let hit = null;
     for (const { read, end, start } of RULES) for (const re of [end, start]) {
       const m = re && title.match(re);
       if (!m) continue;
       const got = read(m.map((s) => s?.toLowerCase()), today);
-      if (!got || (!got.due && !got.repeat) || (got.due && !got.repeat && due) || (got.repeat && repeat)) continue;
+      if (!got || (!got.due && !got.repeat && !got.at) || (got.at && at) || (got.due && !got.repeat && due) || (got.repeat && repeat)) continue;
       const rest = (re === end ? title.slice(0, m.index) : title.slice(m[0].length)).replace(/[\s,(:-]+$/, '').trim();
       if (!/[\p{L}\p{N}]/u.test(rest)) continue; // nothing would be left to do
       if (!hit || m[0].trim().length > hit.size) hit = { ...got, rest, size: m[0].trim().length };
     }
     if (!hit) break;
-    title = hit.rest; due = hit.due || due; repeat = hit.repeat || repeat;
+    title = hit.rest; due = hit.due || due; repeat = hit.repeat || repeat; at = hit.at || at;
   }
   if (repeat) {
     due = firstDue(repeat, due || today);
     if (repeat.unit === 'month' || repeat.unit === 'year') repeat.day ??= Number(due.slice(8));
     repeat = cleanRepeat(repeat);
   }
-  return { title, due, repeat, top };
+  if (at && !due) due = at > clock ? today : addDays(today, 1);
+  return { title, due, repeat, top, at };
 }

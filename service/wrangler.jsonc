@@ -1,0 +1,16 @@
+{
+  // The small online helper for JM Second Brain: keeps Drive signed in and rings reminders. See README.md, "Always connected".
+  "name": "second-brain",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "BRAIN", "class_name": "Brain" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Brain"] }],
+  "vars": {
+    "APP_ORIGIN": "https://johnthegreat0215.github.io",
+    "APP_URL": "https://johnthegreat0215.github.io/jm-second-brain/",
+    "GOOGLE_CLIENT_ID": "771046831482-6kjtcsp24jvsf31esvb7ukk7htalmet3.apps.googleusercontent.com"
+  }
+  // GOOGLE_CLIENT_SECRET is added with `wrangler secret put`, never written here.
+}

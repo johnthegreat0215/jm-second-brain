@@ -2,6 +2,7 @@
 // Saved as ordinary records, so it works offline and syncs: 'event', 'line' (goals and month notes), 'ink' (drawings and sticky notes).
 import * as store from './store.js';
 import { tickEdits, readTask } from './when.js';
+import { clock } from './remind.js';
 import { h, icon, toast, sheet } from './dom.js';
 import { Board } from './planner/board.js';
 import { B, cellAt, FIRST, GRID, HEIGHT, LAST, monthCells, MONTHS, NOTES, openingYear, rowTop, WEEK, WIDTH } from './planner/grid.js';
@@ -318,7 +319,7 @@ export function mountPlanner(root, app) {
         ].filter(Boolean));
       };
       redrawDay();
-      return h('div', { class: 'stack' }, body, app.addForm(`plday${day}`, 'Add a task on this day', (text) => { const t = readTask(text, today()); put('task', { id: crypto.randomUUID(), title: t.title, due: t.due || day, parentId: null, done: false, ...(t.repeat && { repeat: t.repeat }), ...(t.top && { top: today() }) }); }),
+      return h('div', { class: 'stack' }, body, app.addForm(`plday${day}`, 'Add a task on this day', (text) => { const t = readTask(text, today(), clock()); put('task', { id: crypto.randomUUID(), title: t.title, due: t.due || day, parentId: null, done: false, ...(t.at && { remind: t.at }), ...(t.repeat && { repeat: t.repeat }), ...(t.top && { top: today() }) }); }),
         h('button', { type: 'button', class: 'btn primary wide', onclick: () => { close(); newEvent(day); } }, icon('plus'), 'Add an event'));
     }, { onclose: () => { redrawDay = null; } });
   }

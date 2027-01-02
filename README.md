@@ -41,7 +41,23 @@ This turns on sync between devices and direct file uploads. Without it you can s
 
 The app can only see Drive files it created. They are in a folder called "JM Second Brain".
 
-Google sign-in lasts about an hour. After that the status reads "Tap to sync". Your changes are still saved on the device and go up at the next sync.
+Without the online service below, Google sign-in lasts about an hour. After that the status reads "Tap to sync". Your changes are still saved on the device and go up at the next sync.
+
+## Always connected (optional online service)
+
+`service/` is a small Cloudflare Worker on the free plan. It keeps Drive signed in and rings reminders when the app is closed. The app works without it: leave `SERVICE_URL` in `js/config.js` empty.
+
+**What it stores:** one Google key, encrypted; a fingerprint of each signed-in device; the times to ring; and each device's push address. It is never sent notes, tasks or their names. A ring arrives empty, and the device looks up what it was for. The first Google account to sign in becomes the only one it accepts. Disconnecting the last device erases everything.
+
+Setting it up, once:
+
+1. In Google Cloud, under Google Auth Platform > Audience, set the app to **In production**. While it is in Testing, Google ends every sign-in after 7 days.
+2. Under Clients, open the web client and add a **client secret**. Keep it private: it goes into Cloudflare only.
+3. In `service/`: `npx wrangler deploy`, then `npx wrangler secret put GOOGLE_CLIENT_SECRET` and paste the secret when asked.
+4. Put the address it prints, ending in `/`, in `SERVICE_URL` in `js/config.js` and under `connect-src` in `index.html`. Raise `VERSION` in `sw.js` and publish.
+5. On each device: Settings > Stay signed in, then Turn on reminders. On iPhone the app must be on the Home Screen first.
+
+Reminders are worked out 60 days ahead, so open the app at least once in that time. Changes made on one device change the ringing after it syncs.
 
 ## 3. Install it
 
@@ -108,4 +124,4 @@ Calendar opens to a wall planner based on the one in Beaverks. Pinch or scroll t
 
 ## Changing the app
 
-There is no build step. After editing any file, raise `VERSION` in `sw.js` so installed copies update. Run the tests with `node --test tests/*.mjs`.
+There is no build step. After editing any file, raise `VERSION` in `sw.js` so installed copies update. Run the tests with `node --test tests/*.mjs`. The ones in `tests/browser/` drive a real Chrome: `node tests/browser/basics.mjs "$PWD" "<path to Chrome>"`. Set `OUT` to choose where pictures go; `service.mjs` also needs `WRANGLER`, the path to `wrangler.js`. Run at most four at a time.

@@ -1,5 +1,8 @@
 import * as store from './store.js';
 import * as drive from './drive.js';
+import * as service from './service.js';
+import * as reminders from './reminders.js';
+import { clock, isTime, timeLabel } from './remind.js';
 import { h, icon, markdown, toast, sheet } from './dom.js';
 import { mountPlanner, newEvent, eventFinder, eventRow, holidayOn, searchEvents, goalsOf, openGoals, tickLine } from './planner.js';
 import { resolve, linkedFrom, tagged, allTags, relatedByTag, aliasesAfterRename, suggest, savePhotos, photo, period } from './brain.js';
@@ -80,9 +83,9 @@ function whenHint(input, read = true) {
   const box = h('div', { class: 'when', role: 'status', hidden: true });
   const look = () => {
     if (!input.value.trim()) plain = false;
-    const t = read && !plain ? readTask(input.value, today()) : null, on = !!t && (t.due || t.repeat || t.top);
+    const t = read && !plain ? readTask(input.value, today(), clock()) : null, on = !!t && (t.due || t.repeat || t.top);
     box.hidden = !on;
-    box.replaceChildren(...(on ? [h('span', null, [t.due && dueLabel(t.due), t.repeat && repeatLabel(t.repeat), t.top && 'Top 3'].filter(Boolean).join(', ')),
+    box.replaceChildren(...(on ? [h('span', null, [t.due && dueLabel(t.due), t.at && timeLabel(t.at), t.repeat && repeatLabel(t.repeat), t.top && 'Top 3'].filter(Boolean).join(', ')),
       h('button', { type: 'button', class: 'textbtn', onclick: () => { plain = true; look(); input.focus(); } }, 'Keep as text')] : []));
   };
   input.addEventListener('input', look);
@@ -90,9 +93,9 @@ function whenHint(input, read = true) {
 }
 // Adds one task from typed words. `base` holds what the words don't say, such as the project.
 function addTyped(text, base = {}, plain = false) {
-  const t = plain ? { title: text } : readTask(text, today());
+  const t = plain ? { title: text } : readTask(text, today(), clock());
   const top = t.top && canStar() ? today() : null;
-  return store.add('task', { parentId: null, done: false, notes: '', ...base, title: t.title, due: t.due || base.due || null, ...(t.repeat && { repeat: t.repeat }), ...(top && { top }) });
+  return store.add('task', { parentId: null, done: false, notes: '', ...base, title: t.title, due: t.due || base.due || null, ...(t.at && { remind: t.at }), ...(t.repeat && { repeat: t.repeat }), ...(top && { top }) });
 }
 const addTask = (key, placeholder, base) => addForm(key, placeholder, (v, plain) => addTyped(v, base(), plain), true);
 
@@ -135,7 +138,7 @@ function taskRow(t, { showHome = true } = {}) {
     h('button', { type: 'button', class: 'rowmain', onclick: () => editTask(t) },
       h('span', { class: 'rowtitle' }, t.title),
       (t.due || repeats || (showHome && c)) && h('span', { class: 'meta' },
-        t.due && h('span', { class: late ? 'late' : '' }, dueLabel(t.due)),
+        t.due && h('span', { class: late ? 'late' : '' }, dueLabel(t.due), !t.done && isTime(t.remind) && `, ${timeLabel(t.remind)}`),
         repeats && h('span', { class: 'rep' }, icon('repeat'), repeats),
         showHome && c && h('span', null, swatch(c.type), c.title))),
     steps.length > 0 && !t.done && h('button', { type: 'button', class: 'stepcount', 'aria-expanded': String(open), 'aria-label': `Steps of ${t.title}: ${steps.filter((s) => s.done).length} of ${steps.length} done`, data: { key: `s${t.id}` }, onclick: () => { if (open) openSteps.delete(t.id); else openSteps.add(t.id); render(); } }, icon('steps'), `${steps.filter((s) => s.done).length}/${steps.length}`),
@@ -164,7 +167,7 @@ function capture({ text = '', mode = 'idea' } = {}) {
     const day = (v, label) => h('label', null, h('input', { type: 'radio', name: 'due', checked: due === v, onchange: () => { due = v; } }), h('span', null, label));
     const days = h('fieldset', { class: 'seg' }, h('legend', { class: 'sr' }, 'When'), day(null, 'No date'), day(today(), 'Today'), day(addDays(today(), 1), 'Tomorrow'));
     const sync = () => {
-      const words = area.value.trim(), t = words.includes('\n') ? null : readTask(words, today());
+      const words = area.value.trim(), t = words.includes('\n') ? null : readTask(words, today(), clock());
       asTask.hidden = mode === 'task' || !(t?.due || t?.repeat);
       if (!asTask.hidden) asTask.lastChild.textContent = `Make it a task for ${dueLabel(t.due)}`;
       hint.box.classList.toggle('off', mode !== 'task' || words.includes('\n'));
@@ -391,6 +394,7 @@ function editTask(t) {
   sheet('Task', (close) => {
     const title = h('input', { type: 'text', value: t.title, maxlength: 500, required: true });
     const due = h('input', { type: 'date', value: t.due || '' });
+    const remind = h('input', { type: 'time', value: isTime(t.remind) ? t.remind : '' });
     const notes = h('textarea', { rows: 4, value: t.notes || '' });
     let parent = home(t)?.id || null;
     const pick = homePicker(t, { inboxLabel: 'Nowhere yet', label: 'Belongs to', onpick: (v) => resolveHome(v, (id) => {
@@ -422,14 +426,15 @@ function editTask(t) {
     return h('form', { class: 'stack', onsubmit: (e) => {
       e.preventDefault();
       if (!title.value.trim()) return;
-      const repeat = repeatNow(), list = readSteps();
-      store.patch(t.id, { title: title.value.trim(), due: repeat ? firstDue(repeat, due.value || today()) : due.value || null, notes: notes.value, parentId: parent, repeat, ...((list.length || t.steps) && { steps: list }) });
+      const repeat = repeatNow(), list = readSteps(), at = isTime(remind.value) ? remind.value : null, from = due.value || (at ? (at > clock() ? today() : addDays(today(), 1)) : ''); // a time needs a day
+      store.patch(t.id, { title: title.value.trim(), due: repeat ? firstDue(repeat, from || today()) : from || null, ...((at || t.remind) && { remind: at }), notes: notes.value, parentId: parent, repeat, ...((list.length || t.steps) && { steps: list }) });
       if (list.length && !stepsOf(t).length) { openSteps.add(t.id); render(); }
       close();
     } },
     h('label', { class: 'field' }, 'Task', title),
     h('label', { class: 'field' }, 'Due', due),
-    h('div', { class: 'chips' }, btn('Today', setDue(today()), 'small'), btn('Tomorrow', setDue(addDays(today(), 1)), 'small'), btn('Next week', setDue(addDays(today(), 7)), 'small'), btn('No date', setDue(''), 'small')),
+    h('div', { class: 'chips' }, btn('Today', setDue(today()), 'small'), btn('Tomorrow', setDue(addDays(today(), 1)), 'small'), btn('Next week', setDue(addDays(today(), 7)), 'small'), btn('No date', () => { due.value = ''; remind.value = ''; }, 'small')),
+    h('label', { class: 'field' }, 'Time', remind), remindHint(),
     h('label', { class: 'field' }, 'Repeats', unit), often, onDays,
     h('div', { class: 'field' }, h('span', null, 'Steps'), steps, h('div', { class: 'chips' }, btn('Add step', () => { const li = stepRow({ id: crypto.randomUUID(), text: '' }); steps.append(li); li.querySelector('[type=text]').focus(); }, 'small', 'plus'))),
     h('label', { class: 'field' }, 'Belongs to', pick),
@@ -474,22 +479,26 @@ function editContainer(c, type = 'projects', done, cancelled) {
   }, { onclose: () => { if (!saved) cancelled?.(); } });
 }
 
+// Says so when a time has been picked but this device would stay silent.
+const remindHint = () => service.available() && !reminders.isOn() && h('p', { class: 'hint' }, 'To be reminded at this time, turn on reminders in Settings.');
 function editHabit(hb) {
   sheet(hb ? 'Edit habit' : 'New habit', (close) => {
     const title = h('input', { type: 'text', value: hb?.title || '', maxlength: 120, required: true, placeholder: 'Read 10 pages', 'data-first': !hb });
     const days = new Set(hb?.days || [0, 1, 2, 3, 4, 5, 6]);
     const boxes = [1, 2, 3, 4, 5, 6, 0].map((d) => h('label', null, h('input', { type: 'checkbox', checked: days.has(d), 'aria-label': WEEKDAYS[d], onchange: (e) => { if (e.target.checked) days.add(d); else days.delete(d); } }), h('span', null, WEEK[d])));
+    const remind = h('input', { type: 'time', value: isTime(hb?.remind) ? hb.remind : '' });
     const warn = h('p', { class: 'hint late', role: 'alert' });
     return h('form', { class: 'stack', onsubmit: (e) => {
       e.preventDefault();
       if (!title.value.trim()) return;
       if (!days.size) { warn.textContent = 'Pick at least one day.'; return; }
-      const f = { title: title.value.trim(), days: [...days].sort() };
+      const f = { title: title.value.trim(), days: [...days].sort(), ...((remind.value || hb?.remind) && { remind: remind.value || null }) };
       if (hb) store.patch(hb.id, f); else store.add('habit', f);
       close();
     } },
     h('label', { class: 'field' }, 'Habit', title),
     h('fieldset', { class: 'seg days' }, h('legend', null, 'On these days'), boxes), warn,
+    h('label', { class: 'field' }, 'Remind me at (optional)', remind), remindHint(),
     h('div', { class: 'foot' }, hb ? btn('Delete', () => { close(); removeWithUndo(hb, 'Habit deleted'); }, 'quiet', 'trash') : h('span'), h('button', { class: 'btn primary' }, 'Save')));
   });
 }
@@ -1110,6 +1119,21 @@ function reviewView(kind) {
 }
 
 let installEvent = null;
+const signInDrive = () => { if (navigator.onLine) drive.connect(); else toast('You are offline. Connect when you are back online.'); };
+function remindersSection(needsInstall) {
+  const on = reminders.isOn(), p = reminders.prefs();
+  const morning = h('input', { type: 'time', value: isTime(p.morning) ? p.morning : '', data: { key: 'morning' }, onchange: (e) => reminders.setMorning(e.target.value) });
+  const why = needsInstall ? 'On iPhone and iPad, first add the app to your Home Screen: in Safari tap Share, then Add to Home Screen. Then open it from there and come back to this page.'
+    : !reminders.supported() ? 'This browser can’t show reminders. Try Chrome, Edge, or Safari with the app installed.'
+      : !drive.staysOn() ? 'Reminders need Google Drive connected with “stay signed in”, above.' : '';
+  const turnOn = btn('Turn on reminders', async () => { turnOn.disabled = true; const problem = await reminders.turnOn(); render(); toast(problem || 'Reminders are on for this device'); }, 'primary');
+  return section('Reminders', [
+    h('p', null, on ? 'On for this device. They arrive even when the app is closed.' : 'Get a notification for tasks and habits that have a time, and a short plan each morning. Turn it on for each device that should ring.'),
+    why && !on ? h('p', { class: 'hint' }, why) : on ? [
+      h('label', { class: 'field' }, 'Morning plan at', morning), h('p', { class: 'hint' }, 'Same time on all your devices. Clear it for no morning plan.'),
+      h('div', { class: 'chips' }, btn('Send a test', async () => { toast(await reminders.test().catch(() => false) ? 'Sent. It should show in a few seconds.' : 'The test did not go out. Turn reminders off and on again.'); }), btn('Turn off here', async () => { await reminders.turnOff(); render(); }))] : turnOn,
+    h('p', { class: 'hint' }, 'The online service only learns the times, never what they are for.')]);
+}
 function settingsView() {
   const on = drive.connected(), id = drive.clientId();
   const idInput = h('input', { type: 'text', value: store.setting('clientId') || '', placeholder: 'xxxxx.apps.googleusercontent.com', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false' });
@@ -1118,21 +1142,23 @@ function settingsView() {
     if (!f) return;
     try { const n = store.importBackup(await f.text()); toast(n ? `${count(n, 'item')} restored` : 'Everything in that backup is already here'); } catch { toast('That file is not a Second Brain backup.'); }
   } });
-  const last = store.setting('lastSync');
+  const last = store.setting('lastSync'), half = service.available() && on && !drive.staysOn();
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   return [head('Settings'),
     section('Google Drive', [
       h('p', null, on ? 'Your notes, tasks and habits sync through a folder called “JM Second Brain” in your Drive. Files you add upload there too.' : 'Connect Drive to use the app on all your devices and to upload files. Without it, everything stays on this device and you can still paste Drive links.'),
       on ? [h('p', { class: 'hint' }, drive.status().text, last ? `. Last synced ${new Date(last).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.` : '.'),
-        h('div', { class: 'chips' }, btn('Sync now', syncTap, 'primary'), btn('Disconnect', async () => { await drive.disconnect(); render(); }))]
+        half && h('p', null, 'This device still signs in by the hour. Sign in once more and it stays connected.'),
+        h('div', { class: 'chips' }, half && btn('Stay signed in', signInDrive, 'primary'), btn('Sync now', syncTap, half ? '' : 'primary'), service.available() && drive.status().code === 'error' && btn('Sign in for an hour', () => drive.connect({ hour: true })), btn('Disconnect', async () => { if (store.setting('remindHere')) await reminders.turnOff().catch(() => {}); await drive.disconnect(); render(); }))]
         : [!id && h('p', { class: 'hint' }, 'This needs a free Google Client ID, set up once. The steps are in README.md.'),
           h('details', { open: !id }, h('summary', null, 'Client ID'), h('form', { class: 'stack', onsubmit: async (e) => { e.preventDefault(); await store.setSetting('clientId', idInput.value.trim()); render(); toast('Client ID saved'); } },
             h('label', { class: 'field' }, 'Google Client ID', idInput),
             h('p', { class: 'hint' }, 'Redirect address to register with Google: ', h('code', null, drive.redirectUri())),
             h('button', { class: 'btn small' }, 'Save Client ID'))),
-          id && btn('Connect Google Drive', () => { if (navigator.onLine) drive.connect(); else toast('You are offline. Connect when you are back online.'); }, 'primary')],
+          id && btn('Connect Google Drive', signInDrive, 'primary')],
     ]),
+    service.available() && remindersSection(ios && !standalone),
     section('Save from the web', [
       matchMedia('(any-hover: hover)').matches && [h('p', null, 'On a computer, drag this button to your bookmarks bar. On any page, select the part you like, then click it. Select nothing to save the whole article for reading.'),
         h('a', { class: 'btn primary bookmark', href: bookmarklet(drive.redirectUri()), onclick: (e) => { e.preventDefault(); toast('Drag it to your bookmarks bar. If the bar is hidden, press Cmd+Shift+B, or Ctrl+Shift+B on Windows.'); } }, icon('pin'), 'Save to Second Brain')],
@@ -1237,8 +1263,11 @@ store.on((type, ids) => {
     if (r.name === 'note' && ids.includes(r.arg)) { const was = typing(); render(); if (was) toast('This note was updated from another device.'); }
     else if (typing()) { renderLater = true; renderNav(); } else render();
   }
+  reminders.rebuildSoon();
   if (type !== 'remote') drive.syncSoon();
 });
+drive.onSynced(reminders.send);
+navigator.serviceWorker?.addEventListener('message', ({ data }) => { if (typeof data?.go === 'string' && data.go.startsWith('#/')) go(data.go); });
 drive.onStatus(() => { if (route().name === 'settings' && !typing()) render(); else renderNav(); });
 main.addEventListener('focusout', () => setTimeout(() => { if (renderLater && !typing()) render(); }, 200));
 addEventListener('hashchange', () => { const clip = takeClip(); render(); if (clip) savePage(clip, { popup: clip.popup }); });
@@ -1250,7 +1279,7 @@ addEventListener('keydown', (e) => {
 });
 let drawnDay = today();
 const wake = () => {
-  if (document.visibilityState !== 'visible') return;
+  if (document.visibilityState !== 'visible') { drive.flush(); return; }
   if (today() !== drawnDay && !typing()) { drawnDay = today(); render(); }
   drive.sync();
 };
@@ -1263,6 +1292,7 @@ async function start() {
     main.replaceChildren(head('Storage is blocked'), empty('This browser is not letting the app save data. Leave private browsing, or allow site data, then reload.'));
     return;
   }
+  if (drive.returning()) main.replaceChildren(empty('Connecting to Google Drive…'));
   const message = await drive.finishSignIn();
   const params = new URLSearchParams(location.search), clip = takeClip();
   if (location.search) history.replaceState(null, '', location.pathname + location.hash);
@@ -1281,6 +1311,7 @@ async function start() {
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadOne) location.reload(); });
     const reg = await navigator.serviceWorker.register('sw.js').catch((e) => { console.error(e); return null; });
     const offer = () => { if (reg.waiting && navigator.serviceWorker.controller) toast('A new version is ready.', { label: 'Update', stay: true, run: () => reg.waiting.postMessage('update') }); };
+    reminders.keepUp();
     if (reg) { offer(); reg.addEventListener('updatefound', () => reg.installing?.addEventListener('statechange', offer)); }
   }
 }

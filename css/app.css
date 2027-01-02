@@ -96,8 +96,8 @@ h2 { font-size: 18px; line-height: 1.3; letter-spacing: -.01em; font-weight: 650
 .led { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--archive); }
 .ok .led { background: var(--areas); } .error .led, .expired .led { background: var(--projects); } .busy .led { background: var(--resources); }
 
-input:is([type=text], [type=search], [type=date], [type=number]), textarea, select { width: 100%; min-height: 46px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
-input[type=date] { appearance: none; -webkit-appearance: none; }
+input:is([type=text], [type=search], [type=date], [type=time], [type=number]), textarea, select { width: 100%; min-height: 46px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+input:is([type=date], [type=time]) { appearance: none; -webkit-appearance: none; }
 textarea { resize: vertical; display: block; }
 ::placeholder { color: var(--soft); opacity: 1; }
 input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; width: 24px; height: 24px; margin: 0; border: 2px solid var(--soft); border-radius: 7px; background: var(--card) center / 16px no-repeat; cursor: pointer; }
